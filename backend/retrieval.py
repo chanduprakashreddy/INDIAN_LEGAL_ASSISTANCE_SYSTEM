@@ -22,7 +22,12 @@ from rank_bm25 import BM25Okapi
 from models import Citation, RetrievalResult
 from web_scraper import scrape_legal_info
 
-STORAGE_PATH = Path(os.getenv("STORAGE_PATH", str(Path(__file__).parent.parent / "storage")))
+_raw_storage = os.getenv("STORAGE_PATH")
+if _raw_storage:
+    _p = Path(_raw_storage)
+    STORAGE_PATH = _p if _p.is_absolute() else (Path(__file__).parent / _p).resolve()
+else:
+    STORAGE_PATH = (Path(__file__).parent.parent / "storage").resolve()
 CHROMA_PATH = STORAGE_PATH / "derived" / "chroma"
 BM25_PATH = STORAGE_PATH / "derived" / "bm25"
 

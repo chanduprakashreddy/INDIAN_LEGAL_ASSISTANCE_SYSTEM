@@ -40,10 +40,12 @@ from llm import complete_text, stream_answer
 
 # ── Storage paths ────────────────────────────────────────────────
 
-STORAGE_PATH = Path(os.getenv(
-    "STORAGE_PATH",
-    str(Path(__file__).parent.parent / "storage"),
-))
+_raw_storage = os.getenv("STORAGE_PATH")
+if _raw_storage:
+    _p = Path(_raw_storage)
+    STORAGE_PATH = _p if _p.is_absolute() else (Path(__file__).parent / _p).resolve()
+else:
+    STORAGE_PATH = (Path(__file__).parent.parent / "storage").resolve()
 ENHANCED_DIR = STORAGE_PATH / "enhanced"
 ENHANCED_DIR.mkdir(parents=True, exist_ok=True)
 

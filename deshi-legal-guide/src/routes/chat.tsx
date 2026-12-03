@@ -8,7 +8,9 @@ import {
   ExternalLink,
   FileDown,
   FileText,
+  History,
   Loader2,
+  MoreVertical,
   Paperclip,
   Plus,
   SendHorizontal,
@@ -23,8 +25,25 @@ import { z } from "zod";
 import { AppShell, LanguagePicker } from "@/components/app-shell";
 import { useLanguage } from "@/components/language-provider";
 import { MarkdownText } from "@/components/markdown-text";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Textarea } from "@/components/ui/textarea";
@@ -132,8 +151,13 @@ function ChatPage() {
   const [uploading, setUploading] = useState(false);
   const [downloadingState, setDownloadingState] = useState<{ index: number; type: "pdf" | "docx" } | null>(null);
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
+  const [mobileHistoryOpen, setMobileHistoryOpen] = useState(false);
+  const [deleteConfirm, setDeleteConfirm] = useState<{ id: string; title: string } | null>(null);
+  const [deleteAllConfirm, setDeleteAllConfirm] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const scrollAreaRef = useRef<HTMLDivElement>(null);
+  const userScrolledUp = useRef(false);
 
   const threadsQuery = useQuery({
     queryKey: ["threads", sessionId],
@@ -157,13 +181,34 @@ function ChatPage() {
     mutationFn: (threadId: string) => deleteThread({ data: { sessionId, threadId } }),
     onSuccess: (_result, threadId) => {
       void queryClient.invalidateQueries({ queryKey: ["threads", sessionId] });
-      if (threadId === threadParam) void navigate({ search: {} });
+      if (threadId === threadParam) {
+        setLive([]);
+        void navigate({ search: {} });
+      }
+      toast.success("Consultation deleted.");
     },
     onError: () => toast.error("That consultation could not be deleted."),
   });
 
+  const removeAllThreads = useMutation({
+    mutationFn: async () => {
+      const threads = threadsQuery.data ?? [];
+      for (const thread of threads) {
+        await deleteThread({ data: { sessionId, threadId: thread.id } });
+      }
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["threads", sessionId] });
+      setLive([]);
+      void navigate({ search: {} });
+      toast.success("All consultations deleted.");
+    },
+    onError: () => toast.error("Could not delete all consultations."),
+  });
+
   useEffect(() => {
     setLive([]);
+    userScrolledUp.current = false;
   }, [threadParam]);
 
   const turns: LiveTurn[] = [
@@ -176,9 +221,28 @@ function ChatPage() {
     ...live,
   ];
 
+  // Smart auto-scroll: only scroll if user is near the bottom
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    if (!userScrolledUp.current) {
+      bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    }
   }, [turns.length, live[live.length - 1]?.content]);
+
+  // Track user scroll position to decide whether to auto-scroll
+  useEffect(() => {
+    const scrollViewport = scrollAreaRef.current?.querySelector("[data-radix-scroll-area-viewport]");
+    if (!scrollViewport) return;
+
+    const handleScroll = () => {
+      const { scrollTop, scrollHeight, clientHeight } = scrollViewport;
+      // User is "near bottom" if within 150px of the bottom
+      const nearBottom = scrollHeight - scrollTop - clientHeight < 150;
+      userScrolledUp.current = !nearBottom;
+    };
+
+    scrollViewport.addEventListener("scroll", handleScroll, { passive: true });
+    return () => scrollViewport.removeEventListener("scroll", handleScroll);
+  }, [threadParam]);
 
   const handleFileSelect = useCallback((event: React.ChangeEvent<HTMLInputElement>) => {
     const files = event.target.files;
@@ -287,6 +351,8 @@ function ChatPage() {
     setDraft("");
     setPendingFiles([]);
     setStreaming(true);
+    // Force scroll to bottom on new message
+    userScrolledUp.current = false;
     setLive((current) => [
       ...current,
       {
@@ -416,9 +482,91 @@ function ChatPage() {
 
   const activeMatter = mattersQuery.data?.find((entry) => entry.id === matterParam);
 
+  const handleDeleteThread = useCallback((id: string, title: string) => {
+    setDeleteConfirm({ id, title });
+  }, []);
+
+  const confirmDelete = useCallback(() => {
+    if (deleteConfirm) {
+      removeThread.mutate(deleteConfirm.id);
+      setDeleteConfirm(null);
+    }
+  }, [deleteConfirm, removeThread]);
+
+  const confirmDeleteAll = useCallback(() => {
+    removeAllThreads.mutate();
+    setDeleteAllConfirm(false);
+  }, [removeAllThreads]);
+
+  // Thread list component used in both sidebar and mobile sheet
+  const ThreadList = ({ onSelect }: { onSelect?: () => void }) => (
+    <div className="space-y-1 pr-2">
+      {(threadsQuery.data ?? []).map((entry) => (
+        <div
+          key={entry.id}
+          className={cn(
+            "group flex items-center gap-1 rounded-md px-2 py-1.5 text-sm transition-colors hover:bg-accent/60",
+            entry.id === threadParam && "bg-accent text-accent-foreground",
+          )}
+        >
+          <button
+            type="button"
+            className="flex-1 truncate text-left"
+            onClick={() => {
+              setLive([]);
+              void navigate({ search: (prev) => ({ ...prev, thread: entry.id }) });
+              onSelect?.();
+            }}
+          >
+            {entry.title}
+          </button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                aria-label="Thread options"
+                className="shrink-0 rounded-sm p-0.5 opacity-0 transition-opacity group-hover:opacity-100 data-[state=open]:opacity-100"
+              >
+                <MoreVertical className="size-3.5 text-muted-foreground" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-40">
+              <DropdownMenuItem
+                className="text-destructive focus:text-destructive"
+                onClick={() => handleDeleteThread(entry.id, entry.title)}
+              >
+                <Trash2 className="size-3.5" />
+                Delete
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+      ))}
+      {threadsQuery.data?.length === 0 && (
+        <p className="px-2 py-4 text-xs text-muted-foreground">
+          Your consultations will appear here.
+        </p>
+      )}
+      {(threadsQuery.data?.length ?? 0) > 1 && (
+        <>
+          <div className="my-2 border-t border-border" />
+          <button
+            type="button"
+            className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs text-destructive transition-colors hover:bg-destructive/10"
+            onClick={() => setDeleteAllConfirm(true)}
+          >
+            <Trash2 className="size-3" />
+            Delete all consultations
+          </button>
+        </>
+      )}
+    </div>
+  );
+
   return (
-    <AppShell fullHeight>
-      <div className="mx-auto flex w-full max-w-7xl flex-1 gap-0 px-0 sm:px-6">
+    <AppShell fullHeight hideFooter>
+      <div className="mx-auto flex h-full w-full max-w-7xl flex-1 gap-0 px-0 sm:px-6">
+        {/* Desktop sidebar */}
         <aside className="hidden w-64 shrink-0 flex-col border-r border-border py-4 pr-4 lg:flex">
           <Button
             variant="outline"
@@ -432,46 +580,14 @@ function ChatPage() {
             {t("chat.new")}
           </Button>
           <ScrollArea className="mt-4 flex-1">
-            <div className="space-y-1 pr-2">
-              {(threadsQuery.data ?? []).map((entry) => (
-                <div
-                  key={entry.id}
-                  className={cn(
-                    "group flex items-center gap-1 rounded-md px-2 py-1.5 text-sm transition-colors hover:bg-accent/60",
-                    entry.id === threadParam && "bg-accent text-accent-foreground",
-                  )}
-                >
-                  <button
-                    type="button"
-                    className="flex-1 truncate text-left"
-                    onClick={() => {
-                      setLive([]);
-                      void navigate({ search: (prev) => ({ ...prev, thread: entry.id }) });
-                    }}
-                  >
-                    {entry.title}
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={t("common.delete")}
-                    className="opacity-0 transition-opacity group-hover:opacity-100"
-                    onClick={() => removeThread.mutate(entry.id)}
-                  >
-                    <Trash2 className="size-3.5 text-muted-foreground hover:text-destructive" />
-                  </button>
-                </div>
-              ))}
-              {threadsQuery.data?.length === 0 && (
-                <p className="px-2 py-4 text-xs text-muted-foreground">
-                  Your consultations will appear here.
-                </p>
-              )}
-            </div>
+            <ThreadList />
           </ScrollArea>
         </aside>
 
+        {/* Main chat section - uses flex-col with h-full to fill available space */}
         <section className="flex min-h-0 flex-1 flex-col">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3 sm:px-0 sm:py-4">
+          {/* Chat header */}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3 sm:px-0 sm:py-4 shrink-0">
             <div className="min-w-0">
               <h1 className="truncate font-serif text-lg font-semibold">
                 {threadQuery.data?.thread.title ?? t("chat.new")}
@@ -484,6 +600,15 @@ function ChatPage() {
             </div>
             <div className="flex items-center gap-2">
               <LanguagePicker />
+              {/* Mobile: History button */}
+              <Button
+                variant="outline"
+                size="sm"
+                className="lg:hidden"
+                onClick={() => setMobileHistoryOpen(true)}
+              >
+                <History className="size-4" />
+              </Button>
               <Button
                 variant="outline"
                 size="sm"
@@ -498,8 +623,10 @@ function ChatPage() {
             </div>
           </div>
 
+          {/* Scrollable message area - this is the ONLY scrolling container */}
           <ScrollArea
-            className="flex-1"
+            ref={scrollAreaRef}
+            className="flex-1 min-h-0"
             style={{
               backgroundImage: "url('/chat-bg.jpg')",
               backgroundSize: "cover",
@@ -691,9 +818,9 @@ function ChatPage() {
             </div>
           </ScrollArea>
 
-          {/* Pending file attachments preview */}
+          {/* Pending file attachments preview - shrink-0 keeps it from being squeezed */}
           {pendingFiles.length > 0 && (
-            <div className="border-t border-border bg-muted/30 px-4 py-2 sm:px-0">
+            <div className="shrink-0 border-t border-border bg-muted/30 px-4 py-2 sm:px-0">
               <div className="flex flex-wrap gap-2">
                 {pendingFiles.map((pf, index) => (
                   <div
@@ -723,7 +850,8 @@ function ChatPage() {
             </div>
           )}
 
-          <div className="border-t border-border bg-background px-4 py-3 sm:px-0">
+          {/* Chat composer - always at bottom, never pushed out of view */}
+          <div className="shrink-0 border-t border-border bg-background px-4 py-3 sm:px-0">
             <div className="flex items-end gap-2">
               {/* Hidden file input */}
               <input
@@ -783,6 +911,33 @@ function ChatPage() {
         </section>
       </div>
 
+      {/* Mobile thread history sheet */}
+      <Sheet open={mobileHistoryOpen} onOpenChange={setMobileHistoryOpen}>
+        <SheetContent side="left" className="w-[280px] sm:w-[320px] p-0">
+          <SheetHeader className="px-4 pt-4 pb-2">
+            <SheetTitle className="font-serif">Consultations</SheetTitle>
+          </SheetHeader>
+          <div className="px-4 pb-2">
+            <Button
+              variant="outline"
+              className="w-full justify-start gap-2"
+              onClick={() => {
+                setLive([]);
+                void navigate({ search: (prev) => ({ matter: prev.matter }) });
+                setMobileHistoryOpen(false);
+              }}
+            >
+              <Plus className="size-4" />
+              {t("chat.new")}
+            </Button>
+          </div>
+          <ScrollArea className="flex-1 px-4 pb-4" style={{ height: "calc(100vh - 140px)" }}>
+            <ThreadList onSelect={() => setMobileHistoryOpen(false)} />
+          </ScrollArea>
+        </SheetContent>
+      </Sheet>
+
+      {/* Sources panel */}
       <Sheet open={Boolean(sourcePanel)} onOpenChange={(open) => !open && setSourcePanel(null)}>
         <SheetContent className="w-full overflow-y-auto sm:max-w-lg">
           <SheetHeader>
@@ -841,6 +996,48 @@ function ChatPage() {
           </div>
         </SheetContent>
       </Sheet>
+
+      {/* Delete single thread confirmation dialog */}
+      <AlertDialog open={Boolean(deleteConfirm)} onOpenChange={(open) => !open && setDeleteConfirm(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete consultation?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This will permanently delete &ldquo;{deleteConfirm?.title}&rdquo; and all its messages. This action cannot be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              onClick={confirmDelete}
+            >
+              Delete
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Delete all threads confirmation dialog */}
+      <AlertDialog open={deleteAllConfirm} onOpenChange={setDeleteAllConfirm}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete all consultations?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This will permanently delete all {threadsQuery.data?.length ?? 0} consultations and their messages. This action cannot be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              onClick={confirmDeleteAll}
+            >
+              Delete All
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </AppShell>
   );
 }

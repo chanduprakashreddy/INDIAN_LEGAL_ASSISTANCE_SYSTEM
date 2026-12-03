@@ -6,6 +6,16 @@ import { toast } from "sonner";
 
 import { AppShell } from "@/components/app-shell";
 import { useLanguage } from "@/components/language-provider";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -40,6 +50,7 @@ function MattersPage() {
   const { t } = useLanguage();
   const queryClient = useQueryClient();
   const [form, setForm] = useState<typeof EMPTY | null>(null);
+  const [deleteConfirm, setDeleteConfirm] = useState<{ id: string; title: string } | null>(null);
 
   const mattersQuery = useQuery({
     queryKey: ["matters", sessionId],
@@ -70,7 +81,10 @@ function MattersPage() {
 
   const remove = useMutation({
     mutationFn: (id: string) => deleteMatter({ data: { sessionId, id } }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["matters", sessionId] }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["matters", sessionId] });
+      toast.success("Case file deleted.");
+    },
     onError: () => toast.error("The case file could not be deleted."),
   });
 
@@ -82,6 +96,13 @@ function MattersPage() {
       description: matter.description ?? "",
       notes: matter.notes ?? "",
     });
+
+  const confirmDelete = () => {
+    if (deleteConfirm) {
+      remove.mutate(deleteConfirm.id);
+      setDeleteConfirm(null);
+    }
+  };
 
   return (
     <AppShell>
@@ -176,9 +197,11 @@ function MattersPage() {
                 <button
                   type="button"
                   aria-label={t("common.delete")}
-                  onClick={() => remove.mutate(matter.id)}
+                  title="Delete case file"
+                  className="rounded-sm p-1 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                  onClick={() => setDeleteConfirm({ id: matter.id, title: matter.title })}
                 >
-                  <Trash2 className="size-4 text-muted-foreground hover:text-destructive" />
+                  <Trash2 className="size-4" />
                 </button>
               </CardHeader>
               <CardContent className="space-y-3">
@@ -216,6 +239,27 @@ function MattersPage() {
           </div>
         )}
       </div>
+
+      {/* Delete confirmation dialog */}
+      <AlertDialog open={Boolean(deleteConfirm)} onOpenChange={(open) => !open && setDeleteConfirm(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete case file?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This will permanently delete &ldquo;{deleteConfirm?.title}&rdquo; and all associated notes. Consultations linked to this case will not be deleted.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              onClick={confirmDelete}
+            >
+              Delete
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </AppShell>
   );
 }

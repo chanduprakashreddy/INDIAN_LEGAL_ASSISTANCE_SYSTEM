@@ -61,9 +61,11 @@ export function LanguagePicker({ className }: { className?: string }) {
 export function AppShell({
   children,
   fullHeight = false,
+  hideFooter,
 }: {
   children: React.ReactNode;
   fullHeight?: boolean;
+  hideFooter?: boolean;
 }) {
   const { t } = useLanguage();
 
@@ -75,9 +77,16 @@ export function AppShell({
     { to: "/library", label: t("nav.library") },
   ] as const;
 
+  const shouldHideFooter = hideFooter ?? fullHeight;
+
   return (
-    <div className="flex min-h-screen flex-col bg-background">
-      <header className="sticky top-0 z-40 border-b border-border bg-background/85 backdrop-blur">
+    <div
+      className={cn(
+        "flex flex-col bg-background",
+        fullHeight ? "h-screen h-[100dvh] overflow-hidden" : "min-h-screen",
+      )}
+    >
+      <header className="sticky top-0 z-40 shrink-0 border-b border-border bg-background/85 backdrop-blur">
         <div className="mx-auto flex h-16 w-full max-w-7xl items-center gap-3 px-4 sm:px-6">
           <Link to="/" className="flex shrink-0 items-center gap-2">
             <span className="flex size-9 items-center justify-center rounded-md bg-primary text-primary-foreground">
@@ -109,14 +118,16 @@ export function AppShell({
         </div>
       </header>
 
-      <main className={cn("flex-1", fullHeight && "flex min-h-0 flex-col")}>{children}</main>
+      <main className={cn("flex-1", fullHeight && "flex min-h-0 flex-col overflow-hidden")}>{children}</main>
 
-      <footer className="border-t border-border bg-muted/40">
-        <div className="mx-auto w-full max-w-7xl px-4 py-6 text-xs text-muted-foreground sm:px-6">
-          <p className="font-medium text-foreground">{t("app.name")}</p>
-          <p className="mt-1 max-w-3xl">{t("disclaimer.short")}</p>
-        </div>
-      </footer>
+      {!shouldHideFooter && (
+        <footer className="shrink-0 border-t border-border bg-muted/40">
+          <div className="mx-auto w-full max-w-7xl px-4 py-6 text-xs text-muted-foreground sm:px-6">
+            <p className="font-medium text-foreground">{t("app.name")}</p>
+            <p className="mt-1 max-w-3xl">{t("disclaimer.short")}</p>
+          </div>
+        </footer>
+      )}
     </div>
   );
 }

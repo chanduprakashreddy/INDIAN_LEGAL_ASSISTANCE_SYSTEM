@@ -28,7 +28,7 @@ export const listThreads = createServerFn({ method: "GET" })
 
 export const getThread = createServerFn({ method: "GET" })
   .inputValidator((input: unknown) =>
-    SessionInput.extend({ threadId: z.string().uuid() }).parse(input),
+    SessionInput.extend({ threadId: z.string().min(1) }).parse(input),
   )
   .handler(
     async ({
@@ -54,16 +54,20 @@ export const getThread = createServerFn({ method: "GET" })
 
 export const deleteThread = createServerFn({ method: "POST" })
   .inputValidator((input: unknown) =>
-    SessionInput.extend({ threadId: z.string().uuid() }).parse(input),
+    SessionInput.extend({ threadId: z.string().min(1) }).parse(input),
   )
   .handler(async ({ data }) => {
     try {
-      await fetch(
+      const response = await fetch(
         `${BACKEND_URL}/api/threads/${data.threadId}?sessionId=${encodeURIComponent(data.sessionId)}`,
         { method: "DELETE" },
       );
+      if (!response.ok) {
+        throw new Error("Could not delete the consultation.");
+      }
     } catch (error) {
       console.error("[chat.functions] deleteThread failed:", error);
+      throw error;
     }
     return { ok: true };
   });
@@ -75,7 +79,6 @@ export const translateText = createServerFn({ method: "POST" })
       .parse(input),
   )
   .handler(async ({ data }) => {
-    // Translation still uses the original AI server module if available
     try {
       const { completeText } = await import("./ai.server");
       const { languageLabel } = await import("./i18n");
