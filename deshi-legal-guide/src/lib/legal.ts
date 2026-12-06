@@ -128,24 +128,69 @@ export function documentTypeName(id: string): string {
 
 // ── Document Intelligence types ──────────────────────────────────
 
+export type ProcessedPageResult = {
+  page_number: number;
+  filename?: string;
+  kind: string;
+  status: string;
+  operations_performed: string[];
+  original_preview_url?: string | null;
+  processed_preview_url?: string | null;
+  error?: string | null;
+};
+
+export type OutputFileInfo = {
+  filename: string;
+  download_url: string;
+  preview_url?: string | null;
+  sha256?: string;
+};
+
 export type EnhanceResult = {
   id: string;
   filename: string;
   success: boolean;
+  job_id?: string;
+  status?: string;
+  file_kind?: string;
+  pdf_kind?: string;
+  mode: string;
   enhanced_text: string;
   original_text: string;
-  mode: string;
   improvements: string[];
+  quality_assessment?: string;
+  original_preview_url?: string | null;
+  preview_url?: string | null;
+  download_url?: string | null;
+  output_file?: OutputFileInfo;
+  pages?: ProcessedPageResult[];
+  processed_pages?: number;
+  failed_pages?: number;
+  total_pages?: number;
+  duration_ms?: number;
 };
 
 export type RestoreResult = {
   id: string;
   filename: string;
   success: boolean;
+  job_id?: string;
+  status?: string;
+  file_kind?: string;
   restored_path?: string;
+  download_url?: string | null;
+  preview_url?: string | null;
+  original_preview_url?: string | null;
+  output_file?: OutputFileInfo;
   extracted_text: string;
   quality_assessment: string;
   improvements: string[];
+  pages?: ProcessedPageResult[];
+  processed_pages?: number;
+  failed_pages?: number;
+  total_pages?: number;
+  duration_ms?: number;
+  disclaimer?: string;
 };
 
 export type AuthenticityFinding = {
@@ -153,25 +198,52 @@ export type AuthenticityFinding = {
   severity: string;
   description: string;
   details: string;
+  recommendation?: string;
+};
+
+export type AuthenticityCheck = {
+  name: string;
+  status: string;
+  result: string;
+  explanation: string;
+  evidence?: string | null;
+};
+
+export type AuthenticityDocumentInfo = {
+  filename: string;
+  file_type: string;
+  mime_type: string;
+  file_size: number;
+  sha256: string;
+  metadata?: Record<string, unknown>;
 };
 
 export type AuthenticityResult = {
   id: string;
   filename: string;
   success: boolean;
+  job_id?: string;
+  status?: string;
+  verification_status?: string;
   overall_risk_level: string;
   confidence: string;
+  document_info?: AuthenticityDocumentInfo;
+  checks?: AuthenticityCheck[];
   findings: AuthenticityFinding[];
   recommendations: string[];
+  summary?: string;
+  limitations?: string[];
   metadata_analysis?: Record<string, unknown>;
   structural_analysis?: Record<string, unknown>;
   disclaimer: string;
+  duration_ms?: number;
 };
 
 export type CompareChange = {
   type: string;
   category: string;
   description: string;
+  location?: string;
   original?: string;
   modified?: string;
 };
@@ -180,11 +252,24 @@ export type CompareResult = {
   document1: { id: string; filename: string };
   document2: { id: string; filename: string };
   success: boolean;
+  job_id?: string;
+  status?: string;
+  identical?: boolean;
+  comparison_type?: string;
   summary: string;
   similarity_score: number;
+  similarity_percentage?: number;
   changes: CompareChange[];
   semantic_analysis: string;
   statistics: Record<string, unknown>;
+  doc1_preview?: string;
+  doc2_preview?: string;
+  doc1_preview_url?: string | null;
+  doc2_preview_url?: string | null;
+  visual_diff_url?: string | null;
+  report_download_url?: string | null;
+  page_differences?: { page_number: number; status: string; similarity_score: number }[];
+  duration_ms?: number;
 };
 
 export type SummarizeResult = {

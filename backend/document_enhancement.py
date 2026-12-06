@@ -1,53 +1,31 @@
 """Document enhancement and restoration service.
 
-Combines image processing, OCR, and LLM-based text recovery into a complete
-document restoration pipeline.
-
-Enhancement modes:
-  - basic:    Grammar, spelling, punctuation
-  - professional: Formal language, clarity, formatting
-  - legal:    Legal drafting, clause structure, terminology
-  - advanced: Comprehensive review including logic, ambiguity, contradictions
-  - restoration: Old / faded / blurred / scanned document recovery
+Uses the unified document_pipeline for validation, type detection,
+image/PDF/DOCX processing, and artifact reconstruction, plus optional
+Gemini OCR & LLM text enhancement when available.
 """
 
 from __future__ import annotations
 
-import base64
 import json
 import os
+import re
+import time
 import uuid
 from pathlib import Path
-from typing import Optional
+from typing import Any
 
-import numpy as np
-
-from document_image_processing import (
-    auto_enhance,
-    create_clean_scan,
-    image_to_bytes,
-    load_image,
-    save_image,
-    assess_image_quality,
+from document_image_processing import image_to_bytes, load_image
+from document_ocr import extract_document_text
+from document_pipeline import (
+    ENHANCED_DIR,
+    process_docx_file,
+    process_image_file,
+    process_pdf_file,
+    validate_uploaded_file,
+    write_enhanced_docx_from_text,
 )
-from document_ocr import (
-    extract_document_text,
-    render_pdf_page_to_image,
-    render_all_pdf_pages,
-)
-from llm import complete_text, stream_answer
-
-
-# ── Storage paths ────────────────────────────────────────────────
-
-_raw_storage = os.getenv("STORAGE_PATH")
-if _raw_storage:
-    _p = Path(_raw_storage)
-    STORAGE_PATH = _p if _p.is_absolute() else (Path(__file__).parent / _p).resolve()
-else:
-    STORAGE_PATH = (Path(__file__).parent.parent / "storage").resolve()
-ENHANCED_DIR = STORAGE_PATH / "enhanced"
-ENHANCED_DIR.mkdir(parents=True, exist_ok=True)
+from llm import complete_text
 
 
 # ── Text Enhancement (LLM-based) ────────────────────────────────
@@ -96,13 +74,7 @@ async def enhance_text(
     mode: str = "professional",
     language: str = "en",
 ) -> dict:
-    """Enhance document text using LLM.
-
-    Returns dict with:
-      - enhanced_text: str
-      - changes_summary: str
-      - mode: str
-    """
+    """Enhance document text using LLM."""
     prompt = ENHANCEMENT_PROMPTS.get(mode, ENHANCEMENT_PROMPTS["professional"])
 
     from prompts import language_label
@@ -118,18 +90,15 @@ async def enhance_text(
 
     enhanced = await complete_text(messages)
 
-    # Generate a changes summary
     summary_messages = [
         {"role": "system", "content": (
             "You are a document review assistant. Compare the original and enhanced "
-            "versions below and provide a concise bulleted summary of changes made. "
-            "Categorize changes as: Grammar, Formatting, Clarity, Legal Terminology, "
-            "Structure, or Other."
+            "versions below and provide a concise bulleted summary of changes made."
         )},
         {"role": "user", "content": (
             f"ORIGINAL:\n{text[:4000]}\n\n"
             f"ENHANCED:\n{enhanced[:4000]}\n\n"
-            "List the key changes made."
+            "List the key changes made (one per line)."
         )},
     ]
     changes_summary = await complete_text(summary_messages)
@@ -143,14 +112,8 @@ async def enhance_text(
     }
 
 
-# ── OCR Text Recovery (LLM-based post-processing) ───────────────
-
 async def recover_ocr_text(raw_ocr_text: str, language: str = "en") -> dict:
-    """Use LLM to intelligently recover and clean OCR-extracted text.
-
-    Fixes broken words, spacing issues, OCR character errors while
-    preserving meaning and NOT inventing missing content.
-    """
+    """Use LLM to intelligently recover and clean OCR-extracted text."""
     from prompts import language_label
     lang = language_label(language)
 
@@ -158,25 +121,13 @@ async def recover_ocr_text(raw_ocr_text: str, language: str = "en") -> dict:
         {"role": "system", "content": (
             "You are an OCR post-processor for legal documents. The text below was "
             "extracted via OCR from a scanned document and may contain errors.\n\n"
-            "Your task:\n"
-            "1. Fix obvious OCR spelling errors where context provides confidence\n"
-            "2. Fix broken words caused by line breaks (e.g., 'agree ment' → 'agreement')\n"
-            "3. Restore proper spacing and paragraph separation\n"
-            "4. Fix incorrectly recognized characters (e.g., '0' vs 'O', '1' vs 'l')\n"
-            "5. Reconstruct headings and sections where clear from context\n"
-            "6. Correct formatting issues\n\n"
             "STRICT RULES:\n"
-            "- PRESERVE the original meaning exactly\n"
-            "- PRESERVE all names, dates, amounts, legal terms, and identifying info\n"
+            "- PRESERVE the original meaning, names, dates, amounts, and legal terms exactly\n"
             "- Mark text you CANNOT confidently recover as [UNCLEAR]\n"
-            "- Do NOT guess uncertain names, dates, amounts, or legal clauses\n"
-            "- Do NOT invent missing content\n"
-            "- Do NOT add legal provisions not present in the original\n\n"
+            "- Do NOT invent missing content or add legal provisions\n\n"
             "Return ONLY a valid JSON object with:\n"
-            '"recovered_text" (string — the cleaned, reconstructed text)\n'
-            '"corrections_made" (array of strings — list of corrections applied)\n'
-            '"uncertain_portions" (array of strings — parts that remain uncertain)\n'
-            '"recovery_confidence" (string — "high", "medium", or "low")\n'
+            '"recovered_text" (string), "corrections_made" (array of strings), '
+            '"uncertain_portions" (array of strings), "recovery_confidence" ("high"|"medium"|"low")'
         )},
         {"role": "user", "content": (
             f"Process this OCR text. Original document language: {lang}.\n\n"
@@ -189,8 +140,6 @@ async def recover_ocr_text(raw_ocr_text: str, language: str = "en") -> dict:
 
 
 def _parse_recovery_result(raw: str, fallback: str) -> dict:
-    """Parse the recovery JSON from LLM."""
-    import re
     fenced = re.search(r"```(?:json)?\s*([\s\S]*?)```", raw)
     candidate = (fenced.group(1) if fenced else raw).strip()
     start = candidate.find("{")
@@ -204,7 +153,7 @@ def _parse_recovery_result(raw: str, fallback: str) -> dict:
     }
 
     if start == -1 or end == -1:
-        return {**defaults, "recovered_text": raw.strip()}
+        return {**defaults, "recovered_text": raw.strip() or fallback}
 
     try:
         parsed = json.loads(candidate[start:end + 1])
@@ -215,224 +164,340 @@ def _parse_recovery_result(raw: str, fallback: str) -> dict:
             "recovery_confidence": str(parsed.get("recovery_confidence", "medium")),
         }
     except (json.JSONDecodeError, ValueError):
-        return {**defaults, "recovered_text": raw.strip()}
+        return {**defaults, "recovered_text": raw.strip() or fallback}
 
 
-# ── Image Restoration Pipeline ──────────────────────────────────
+async def _try_ocr_image(img_path: str, language: str) -> str:
+    """Attempt Gemini OCR on an image without failing the visual pipeline."""
+    try:
+        img = load_image(img_path)
+        png_bytes = image_to_bytes(img, ".png")
+        from document_ocr import ocr_image_with_gemini
+        ocr_res = await ocr_image_with_gemini(png_bytes, "image/png", language)
+        text = ocr_res.get("text", "")
+        if text.strip():
+            try:
+                rec = await recover_ocr_text(text, language)
+                return rec.get("recovered_text", text)
+            except Exception:
+                return text
+        return ""
+    except Exception as exc:
+        print(f"[ocr] Optional OCR skipped/unavailable: {exc}")
+        return ""
+
+
+# ── Unified Restoration Pipeline ────────────────────────────────
 
 async def restore_document_image(
     file_path: str,
     mime_type: str,
     language: str = "en",
-) -> dict:
-    """Complete pipeline for restoring an old / faded / blurred document image.
+    original_filename: str | None = None,
+) -> dict[str, Any]:
+    """Restore an image, PDF, or DOCX document using the unified pipeline."""
+    t0 = time.perf_counter()
+    validation = validate_uploaded_file(file_path, mime_type)
+    category = validation["category"]
+    orig_name = original_filename or Path(file_path).name
 
-    Steps:
-      1. Assess image quality
-      2. Apply image preprocessing (denoise, deskew, contrast, sharpen, etc.)
-      3. Create a clean scan version
-      4. Run OCR on both original and enhanced versions
-      5. Use LLM to recover and clean the OCR text
-      6. Generate a clean digital reconstruction
-      7. Save enhanced outputs
-
-    Returns comprehensive result with original, enhanced, and reconstructed data.
-    """
-    session_id = uuid.uuid4().hex[:12]
-    result_dir = ENHANCED_DIR / session_id
+    job_id = uuid.uuid4().hex[:12]
+    result_dir = ENHANCED_DIR / job_id
     result_dir.mkdir(parents=True, exist_ok=True)
 
-    path = Path(file_path)
-    is_pdf = mime_type == "application/pdf" or path.suffix.lower() == ".pdf"
+    extracted_text = ""
 
-    if is_pdf:
-        return await _restore_pdf_document(file_path, result_dir, language)
+    if category == "image":
+        proc = process_image_file(file_path, "restore", job_id, result_dir, orig_name)
+        extracted_text = await _try_ocr_image(proc["output_path"], language)
 
-    if mime_type.startswith("image/") or path.suffix.lower() in (
-        ".png", ".jpg", ".jpeg", ".tiff", ".bmp", ".gif", ".webp",
-    ):
-        return await _restore_image_document(file_path, result_dir, language)
+    elif category == "pdf":
+        proc = process_pdf_file(file_path, "restore", job_id, result_dir, orig_name)
+        try:
+            ext = await extract_document_text(file_path, "application/pdf")
+            extracted_text = ext.get("full_text", "")
+        except Exception as exc:
+            print(f"[restore] Optional PDF text extraction skipped: {exc}")
 
-    # For text-based documents, just extract and enhance the text
-    extraction = await extract_document_text(file_path, mime_type)
-    enhanced = await enhance_text(extraction["full_text"], mode="professional", language=language)
-    return {
-        "session_id": session_id,
-        "original_text": extraction["full_text"],
-        "enhanced_text": enhanced["enhanced_text"],
-        "changes_summary": enhanced["changes_summary"],
-        "is_restoration": False,
-        "pages": [],
-    }
+    elif category == "docx":
+        proc = process_docx_file(file_path, "restore", job_id, result_dir, orig_name)
+        try:
+            ext = await extract_document_text(file_path, mime_type)
+            extracted_text = ext.get("full_text", "")
+        except Exception as exc:
+            print(f"[restore] Optional DOCX text extraction skipped: {exc}")
 
+    else:
+        raise ValueError("Document restoration supports Image, PDF, and DOCX files.")
 
-async def _restore_image_document(
-    file_path: str,
-    result_dir: Path,
-    language: str,
-) -> dict:
-    """Restore a single image document."""
-    img = load_image(file_path)
-    quality = assess_image_quality(img)
-
-    # Step 1: Auto-enhance
-    enhanced_img, enhancements = auto_enhance(img)
-
-    # Step 2: Create clean scan
-    clean_img = create_clean_scan(img)
-
-    # Step 3: Save enhanced versions
-    enhanced_path = save_image(enhanced_img, result_dir / "enhanced.png")
-    clean_path = save_image(clean_img, result_dir / "clean_scan.png")
-
-    # Step 4: OCR on enhanced version
-    enhanced_bytes = image_to_bytes(enhanced_img, ".png")
-    from document_ocr import ocr_image_with_gemini
-    ocr_result = await ocr_image_with_gemini(enhanced_bytes, "image/png", language)
-
-    # Step 5: LLM-based text recovery
-    recovery = None
-    if ocr_result["text"]:
-        recovery = await recover_ocr_text(ocr_result["text"], language)
-
-    # Build result
-    best_text = recovery["recovered_text"] if recovery else ocr_result["text"]
+    duration_ms = round((time.perf_counter() - t0) * 1000)
 
     return {
-        "session_id": result_dir.name,
+        "success": True,
+        "job_id": job_id,
+        "session_id": job_id,
+        "status": "completed" if proc["failed_pages"] == 0 else "completed_with_warnings",
+        "operation": "restoration",
         "is_restoration": True,
-        "quality_assessment": quality,
-        "enhancements_applied": enhancements,
-        "enhanced_image_path": enhanced_path,
-        "clean_scan_path": clean_path,
-        "ocr_result": ocr_result,
-        "recovery": recovery,
-        "best_text": best_text,
-        "original_text": ocr_result["text"],
-        "pages": [{
-            "page_number": 1,
-            "original_text": ocr_result["text"],
-            "recovered_text": best_text,
-            "confidence": ocr_result["confidence"],
-            "unclear_portions": ocr_result["unclear_portions"],
-            "enhancements_applied": enhancements,
-        }],
+        "file_kind": proc["file_kind"],
+        "input_file": {
+            "filename": orig_name,
+            "type": mime_type or category,
+            "size_bytes": validation["size_bytes"],
+            "sha256": validation["sha256"],
+        },
+        "output_file": {
+            "filename": proc["output_filename"],
+            "download_url": proc["download_url"],
+            "preview_url": proc["preview_url"],
+            "sha256": proc["output_sha256"],
+        },
+        "original_preview_url": proc["original_preview_url"],
+        "preview_url": proc["preview_url"],
+        "download_url": proc["download_url"],
+        "restored_path": proc["download_url"],
+        "extracted_text": extracted_text,
+        "best_text": extracted_text,
+        "quality_assessment": proc["quality_summary"],
+        "quality_metrics": proc.get("quality"),
+        "improvements": proc["operations_performed"],
+        "enhancements_applied": proc["operations_performed"],
+        "pages": proc["pages"],
+        "processed_pages": proc["processed_pages"],
+        "failed_pages": proc["failed_pages"],
+        "total_pages": proc["total_pages"],
+        "duration_ms": duration_ms,
+        "disclaimer": (
+            "Derivative restored copy generated from the original document. "
+            "Original file remains preserved unchanged. Restoration improves visual "
+            "readability and does not constitute proof of legal authenticity."
+        ),
     }
 
 
-async def _restore_pdf_document(
-    file_path: str,
-    result_dir: Path,
-    language: str,
-) -> dict:
-    """Restore a scanned PDF document page by page."""
-    import fitz
-
-    doc = fitz.open(file_path)
-    total_pages = min(len(doc), 20)
-    doc.close()
-
-    pages = []
-    all_text_parts = []
-    all_unclear = []
-    all_enhancements = set()
-
-    for page_num in range(total_pages):
-        print(f"[restore] Processing page {page_num + 1}/{total_pages}...")
-
-        # Render page
-        img = render_pdf_page_to_image(file_path, page_num, dpi=200)
-        quality = assess_image_quality(img)
-
-        # Enhance
-        enhanced_img, enhancements = auto_enhance(img)
-        all_enhancements.update(enhancements)
-
-        # Save enhanced page
-        page_path = save_image(
-            enhanced_img,
-            result_dir / f"page_{page_num + 1:03d}_enhanced.png",
-        )
-
-        # OCR
-        enhanced_bytes = image_to_bytes(enhanced_img, ".png")
-        from document_ocr import ocr_image_with_gemini
-        ocr_result = await ocr_image_with_gemini(enhanced_bytes, "image/png", language)
-
-        # Recovery
-        recovery = None
-        if ocr_result["text"]:
-            recovery = await recover_ocr_text(ocr_result["text"], language)
-
-        best_text = recovery["recovered_text"] if recovery else ocr_result["text"]
-
-        pages.append({
-            "page_number": page_num + 1,
-            "original_text": ocr_result["text"],
-            "recovered_text": best_text,
-            "confidence": ocr_result["confidence"],
-            "unclear_portions": ocr_result["unclear_portions"],
-            "enhancements_applied": enhancements,
-            "enhanced_image_path": page_path,
-            "quality_assessment": quality,
-        })
-
-        if best_text:
-            all_text_parts.append(f"--- Page {page_num + 1} ---\n{best_text}")
-        all_unclear.extend(ocr_result["unclear_portions"])
-
-    return {
-        "session_id": result_dir.name,
-        "is_restoration": True,
-        "total_pages": total_pages,
-        "enhancements_applied": list(all_enhancements),
-        "best_text": "\n\n".join(all_text_parts),
-        "unclear_portions": all_unclear,
-        "pages": pages,
-    }
-
-
-# ── Document Enhancement Entry Point ────────────────────────────
+# ── Unified Enhancement Entry Point ─────────────────────────────
 
 async def enhance_document(
     file_path: str,
     mime_type: str,
     mode: str = "professional",
     language: str = "en",
-) -> dict:
-    """Enhanced document processing — the main entry point for enhancement.
+    original_filename: str | None = None,
+) -> dict[str, Any]:
+    """Enhance an Image, PDF, DOCX, or text document."""
+    t0 = time.perf_counter()
+    validation = validate_uploaded_file(file_path, mime_type)
+    category = validation["category"]
+    orig_name = original_filename or Path(file_path).name
 
-    For images and scanned PDFs → restoration pipeline.
-    For text documents → text enhancement pipeline.
-    """
-    path = Path(file_path)
-    is_image = mime_type.startswith("image/") or path.suffix.lower() in (
-        ".png", ".jpg", ".jpeg", ".tiff", ".bmp", ".gif", ".webp",
-    )
+    job_id = uuid.uuid4().hex[:12]
+    result_dir = ENHANCED_DIR / job_id
+    result_dir.mkdir(parents=True, exist_ok=True)
 
-    if mode == "restoration" or is_image:
-        return await restore_document_image(file_path, mime_type, language)
+    if mode == "restoration":
+        return await restore_document_image(file_path, mime_type, language, orig_name)
 
-    # For text-based documents: extract text then enhance
-    extraction = await extract_document_text(file_path, mime_type)
-    text = extraction.get("full_text", "")
+    if category == "image":
+        proc = process_image_file(file_path, "enhance", job_id, result_dir, orig_name)
+        ocr_text = await _try_ocr_image(proc["output_path"], language)
+        duration_ms = round((time.perf_counter() - t0) * 1000)
 
+        return {
+            "success": True,
+            "job_id": job_id,
+            "status": "completed",
+            "operation": "enhancement",
+            "is_restoration": False,
+            "file_kind": "image",
+            "mode": mode,
+            "input_file": {
+                "filename": orig_name,
+                "type": mime_type or "image",
+                "size_bytes": validation["size_bytes"],
+                "sha256": validation["sha256"],
+            },
+            "output_file": {
+                "filename": proc["output_filename"],
+                "download_url": proc["download_url"],
+                "preview_url": proc["preview_url"],
+                "sha256": proc["output_sha256"],
+            },
+            "original_preview_url": proc["original_preview_url"],
+            "preview_url": proc["preview_url"],
+            "download_url": proc["download_url"],
+            "original_text": ocr_text,
+            "enhanced_text": ocr_text,
+            "improvements": proc["operations_performed"],
+            "quality_assessment": proc["quality_summary"],
+            "pages": proc["pages"],
+            "processed_pages": proc["processed_pages"],
+            "failed_pages": proc["failed_pages"],
+            "total_pages": proc["total_pages"],
+            "duration_ms": duration_ms,
+        }
+
+    if category == "pdf":
+        proc = process_pdf_file(file_path, "enhance", job_id, result_dir, orig_name)
+        orig_text = ""
+        enhanced_text = ""
+        improvements = list(proc["operations_performed"])
+
+        # For digital or mixed PDFs, also extract text and optionally summarize/enhance text
+        if proc.get("pdf_kind") in ("digital_text", "mixed"):
+            try:
+                ext = await extract_document_text(file_path, "application/pdf")
+                orig_text = ext.get("full_text", "")
+                if orig_text.strip():
+                    try:
+                        enh = await enhance_text(orig_text, mode=mode, language=language)
+                        enhanced_text = enh["enhanced_text"]
+                        improvements.append(f"AI text refinement ({mode} mode)")
+                    except Exception as exc:
+                        print(f"[enhance] Optional LLM text enhancement skipped: {exc}")
+                        enhanced_text = orig_text
+            except Exception as exc:
+                print(f"[enhance] PDF text extraction skipped: {exc}")
+
+        duration_ms = round((time.perf_counter() - t0) * 1000)
+        return {
+            "success": True,
+            "job_id": job_id,
+            "status": "completed" if proc["failed_pages"] == 0 else "completed_with_warnings",
+            "operation": "enhancement",
+            "is_restoration": False,
+            "file_kind": "pdf",
+            "pdf_kind": proc.get("pdf_kind"),
+            "mode": mode,
+            "input_file": {
+                "filename": orig_name,
+                "type": "application/pdf",
+                "size_bytes": validation["size_bytes"],
+                "sha256": validation["sha256"],
+            },
+            "output_file": {
+                "filename": proc["output_filename"],
+                "download_url": proc["download_url"],
+                "preview_url": proc["preview_url"],
+                "sha256": proc["output_sha256"],
+            },
+            "original_preview_url": proc["original_preview_url"],
+            "preview_url": proc["preview_url"],
+            "download_url": proc["download_url"],
+            "original_text": orig_text,
+            "enhanced_text": enhanced_text,
+            "improvements": improvements,
+            "quality_assessment": proc["quality_summary"],
+            "pages": proc["pages"],
+            "processed_pages": proc["processed_pages"],
+            "failed_pages": proc["failed_pages"],
+            "total_pages": proc["total_pages"],
+            "duration_ms": duration_ms,
+        }
+
+    if category == "docx":
+        proc = process_docx_file(file_path, "enhance", job_id, result_dir, orig_name)
+        ext = await extract_document_text(file_path, mime_type)
+        orig_text = ext.get("full_text", "")
+        enhanced_text = orig_text
+        improvements = list(proc["operations_performed"])
+
+        if orig_text.strip():
+            try:
+                enh = await enhance_text(orig_text, mode=mode, language=language)
+                enhanced_text = enh["enhanced_text"]
+                for line in enh.get("changes_summary", "").splitlines():
+                    cleaned = line.strip().lstrip("-*• ").strip()
+                    if cleaned and len(improvements) < 12:
+                        improvements.append(cleaned)
+                # If DOCX had no embedded images, write the enhanced text into a clean DOCX
+                if proc["total_pages"] == 0:
+                    written = write_enhanced_docx_from_text(enhanced_text, orig_name, result_dir, job_id)
+                    proc["output_filename"] = written["output_filename"]
+                    proc["download_url"] = written["download_url"]
+                    proc["output_sha256"] = written["output_sha256"]
+            except Exception as exc:
+                print(f"[enhance] Optional LLM DOCX enhancement skipped: {exc}")
+
+        duration_ms = round((time.perf_counter() - t0) * 1000)
+        return {
+            "success": True,
+            "job_id": job_id,
+            "status": "completed",
+            "operation": "enhancement",
+            "is_restoration": False,
+            "file_kind": "docx",
+            "mode": mode,
+            "input_file": {
+                "filename": orig_name,
+                "type": mime_type or "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                "size_bytes": validation["size_bytes"],
+                "sha256": validation["sha256"],
+            },
+            "output_file": {
+                "filename": proc["output_filename"],
+                "download_url": proc["download_url"],
+                "preview_url": proc["preview_url"],
+                "sha256": proc["output_sha256"],
+            },
+            "original_preview_url": proc["original_preview_url"],
+            "preview_url": proc["preview_url"],
+            "download_url": proc["download_url"],
+            "original_text": orig_text,
+            "enhanced_text": enhanced_text,
+            "improvements": improvements,
+            "quality_assessment": proc["quality_summary"],
+            "pages": proc["pages"],
+            "processed_pages": proc["processed_pages"],
+            "failed_pages": proc["failed_pages"],
+            "total_pages": proc["total_pages"],
+            "duration_ms": duration_ms,
+        }
+
+    # Plain text document
+    ext = await extract_document_text(file_path, mime_type)
+    text = ext.get("full_text", "")
     if not text.strip():
-        # Empty text — try OCR
-        if mime_type == "application/pdf":
-            return await restore_document_image(file_path, mime_type, language)
-        return {"error": "No text could be extracted from this document."}
+        raise ValueError("No readable text found in this file.")
 
-    enhanced = await enhance_text(text, mode=mode, language=language)
+    enh = await enhance_text(text, mode=mode, language=language)
+    written = write_enhanced_docx_from_text(enh["enhanced_text"], orig_name, result_dir, job_id)
+    improvements = [
+        line.strip().lstrip("-*• ").strip()
+        for line in enh.get("changes_summary", "").splitlines()
+        if line.strip()
+    ][:10] or [f"Enhanced text in {mode} mode"]
 
+    duration_ms = round((time.perf_counter() - t0) * 1000)
     return {
+        "success": True,
+        "job_id": job_id,
+        "status": "completed",
+        "operation": "enhancement",
         "is_restoration": False,
+        "file_kind": "text",
         "mode": mode,
+        "input_file": {
+            "filename": orig_name,
+            "type": mime_type or "text/plain",
+            "size_bytes": validation["size_bytes"],
+            "sha256": validation["sha256"],
+        },
+        "output_file": {
+            "filename": written["output_filename"],
+            "download_url": written["download_url"],
+            "preview_url": None,
+            "sha256": written["output_sha256"],
+        },
+        "original_preview_url": None,
+        "preview_url": None,
+        "download_url": written["download_url"],
         "original_text": text,
-        "enhanced_text": enhanced["enhanced_text"],
-        "changes_summary": enhanced["changes_summary"],
-        "original_length": enhanced["original_length"],
-        "enhanced_length": enhanced["enhanced_length"],
-        "pages": extraction.get("pages", []),
+        "enhanced_text": enh["enhanced_text"],
+        "improvements": improvements,
+        "quality_assessment": f"Text document · {len(text)} characters",
+        "pages": [],
+        "processed_pages": 1,
+        "failed_pages": 0,
+        "total_pages": 1,
+        "duration_ms": duration_ms,
     }
-

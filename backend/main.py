@@ -735,7 +735,7 @@ async def export_docx(req: ExportDocumentRequest):
 
 @app.post("/api/document-intelligence/enhance")
 async def enhance_document_endpoint(req: DocumentEnhanceRequest):
-    """Enhance a document's text using LLM-based improvement."""
+    """Enhance an Image, PDF, DOCX, or text document."""
     doc = get_document(req.documentId)
     if not doc:
         return JSONResponse(status_code=404, content={"error": "Document not found"})
@@ -743,11 +743,17 @@ async def enhance_document_endpoint(req: DocumentEnhanceRequest):
     try:
         print(f"[enhance] Enhancing document: {doc['filename']} (mode={req.mode})")
         result = await enhance_document(
-            doc["storedPath"], doc["mimeType"], req.mode, req.language
+            doc["storedPath"],
+            doc["mimeType"],
+            req.mode,
+            req.language,
+            original_filename=doc["filename"],
         )
         print(f"[enhance] Enhancement complete for: {doc['filename']}")
         return {"id": req.documentId, "filename": doc["filename"], **result}
 
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"error": str(e)})
     except Exception as e:
         print(f"[enhance] ERROR: {e}")
         traceback.print_exc()
@@ -759,7 +765,7 @@ async def enhance_document_endpoint(req: DocumentEnhanceRequest):
 
 @app.post("/api/document-intelligence/restore")
 async def restore_document_endpoint(req: DocumentRestoreRequest):
-    """Restore an old, faded, or damaged document."""
+    """Restore an old, faded, or damaged Image, PDF, or DOCX document."""
     doc = get_document(req.documentId)
     if not doc:
         return JSONResponse(status_code=404, content={"error": "Document not found"})
@@ -767,11 +773,16 @@ async def restore_document_endpoint(req: DocumentRestoreRequest):
     try:
         print(f"[restore] Restoring document: {doc['filename']}")
         result = await restore_document_image(
-            doc["storedPath"], doc["mimeType"], req.language
+            doc["storedPath"],
+            doc["mimeType"],
+            req.language,
+            original_filename=doc["filename"],
         )
         print(f"[restore] Restoration complete for: {doc['filename']}")
         return {"id": req.documentId, "filename": doc["filename"], **result}
 
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"error": str(e)})
     except Exception as e:
         print(f"[restore] ERROR: {e}")
         traceback.print_exc()
@@ -783,7 +794,7 @@ async def restore_document_endpoint(req: DocumentRestoreRequest):
 
 @app.post("/api/document-intelligence/authenticity")
 async def authenticity_document_endpoint(req: DocumentAuthenticityRequest):
-    """Assess the authenticity of a document."""
+    """Assess the authenticity and integrity of a document."""
     doc = get_document(req.documentId)
     if not doc:
         return JSONResponse(status_code=404, content={"error": "Document not found"})
@@ -791,11 +802,17 @@ async def authenticity_document_endpoint(req: DocumentAuthenticityRequest):
     try:
         print(f"[authenticity] Assessing document: {doc['filename']}")
         result = await assess_authenticity(
-            doc["storedPath"], doc["mimeType"], req.language
+            doc["storedPath"],
+            doc["mimeType"],
+            req.language,
+            document_text=doc.get("cleanedText"),
+            original_filename=doc["filename"],
         )
         print(f"[authenticity] Assessment complete for: {doc['filename']}")
         return {"id": req.documentId, "filename": doc["filename"], **result}
 
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"error": str(e)})
     except Exception as e:
         print(f"[authenticity] ERROR: {e}")
         traceback.print_exc()
@@ -821,6 +838,8 @@ async def compare_documents_endpoint(req: DocumentCompareRequest):
             doc1["storedPath"], doc1["mimeType"],
             doc2["storedPath"], doc2["mimeType"],
             req.language,
+            filename_1=doc1["filename"],
+            filename_2=doc2["filename"],
         )
         print(f"[compare] Comparison complete")
         return {
@@ -829,6 +848,8 @@ async def compare_documents_endpoint(req: DocumentCompareRequest):
             **result,
         }
 
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"error": str(e)})
     except Exception as e:
         print(f"[compare] ERROR: {e}")
         traceback.print_exc()
@@ -891,13 +912,33 @@ async def document_qa_endpoint(req: DocumentQARequest):
         )
 
 
-@app.get("/api/document-intelligence/enhanced/{filename}")
-async def serve_enhanced_file(filename: str):
-    """Serve an enhanced or restored document file."""
-    file_path = ENHANCED_DIR / filename
-    if not file_path.exists() or not file_path.is_file():
+def _safe_enhanced_file(relative_path: str) -> Path | None:
+    """Resolve a path safely inside ENHANCED_DIR, preventing directory traversal."""
+    base = ENHANCED_DIR.resolve()
+    target = (base / relative_path).resolve()
+    if target == base or base not in target.parents:
+        return None
+    if not target.exists() or not target.is_file():
+        return None
+    return target
+
+
+@app.get("/api/document-intelligence/files/{job_id}/{filename}")
+async def serve_job_file(job_id: str, filename: str):
+    """Serve a processed document artifact or preview image safely."""
+    target = _safe_enhanced_file(f"{job_id}/{filename}")
+    if not target:
+        return JSONResponse(status_code=404, content={"error": "Processed file not found"})
+    return FileResponse(str(target), filename=filename)
+
+
+@app.get("/api/document-intelligence/enhanced/{file_path:path}")
+async def serve_enhanced_file(file_path: str):
+    """Serve an enhanced or restored document file safely."""
+    target = _safe_enhanced_file(file_path)
+    if not target:
         return JSONResponse(status_code=404, content={"error": "Enhanced file not found"})
-    return FileResponse(str(file_path))
+    return FileResponse(str(target), filename=target.name)
 
 
 # ── Health check ─────────────────────────────────────────────────

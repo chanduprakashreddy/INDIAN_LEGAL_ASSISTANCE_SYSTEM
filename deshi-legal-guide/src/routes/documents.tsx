@@ -4,11 +4,14 @@ import {
   AlertTriangle,
   ArrowLeftRight,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   Download,
   FileDown,
   FileSearch,
   FileText,
+  Info,
   Loader2,
   RefreshCw,
   Search,
@@ -17,6 +20,8 @@ import {
   Upload,
   Wand2,
   XCircle,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import { useCallback, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -45,6 +50,7 @@ import {
   type CompareResult,
   type EnhanceResult,
   type RestoreResult,
+  type ProcessedPageResult,
   type SummarizeResult,
   type DocumentQAResult,
 } from "@/lib/legal";
@@ -136,6 +142,160 @@ async function downloadExport(content: string, title: string, type: "pdf" | "doc
   a.click();
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
+}
+
+function backendFileUrl(path: string | null | undefined): string | null {
+  if (!path) return null;
+  if (path.startsWith("http://") || path.startsWith("https://")) return path;
+  return `${BACKEND_URL}${path.startsWith("/") ? "" : "/"}${path}`;
+}
+
+function VisualComparisonViewer({
+  pages,
+  fallbackOriginal,
+  fallbackProcessed,
+  processedLabel = "Processed",
+  enableZoom = false,
+}: {
+  pages?: ProcessedPageResult[] | undefined;
+  fallbackOriginal?: string | null | undefined;
+  fallbackProcessed?: string | null | undefined;
+  processedLabel?: string | undefined;
+  enableZoom?: boolean | undefined;
+}) {
+  const [pageIdx, setPageIdx] = useState(0);
+  const [zoom, setZoom] = useState(100);
+
+  const items: ProcessedPageResult[] =
+    pages && pages.length > 0
+      ? pages
+      : fallbackOriginal || fallbackProcessed
+        ? [
+            {
+              page_number: 1,
+              kind: "document",
+              status: "completed",
+              operations_performed: [],
+              original_preview_url: fallbackOriginal ?? null,
+              processed_preview_url: fallbackProcessed ?? null,
+              error: null,
+            },
+          ]
+        : [];
+
+  if (items.length === 0) return null;
+
+  const safeIdx = Math.min(pageIdx, items.length - 1);
+  const current = items[safeIdx]!;
+  const origUrl = backendFileUrl(current.original_preview_url);
+  const procUrl = backendFileUrl(current.processed_preview_url);
+
+  if (!origUrl && !procUrl) return null;
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          {items.length > 1 && (
+            <>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={safeIdx === 0}
+                onClick={() => setPageIdx((i) => Math.max(0, i - 1))}
+              >
+                <ChevronLeft className="size-4" />
+              </Button>
+              <span className="text-xs font-medium">
+                {current.filename ? `${current.filename} · ` : "Page "}
+                {safeIdx + 1} of {items.length}
+              </span>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={safeIdx >= items.length - 1}
+                onClick={() => setPageIdx((i) => Math.min(items.length - 1, i + 1))}
+              >
+                <ChevronRight className="size-4" />
+              </Button>
+            </>
+          )}
+          <Badge variant={current.status === "failed" ? "destructive" : "secondary"} className="text-[11px]">
+            {current.kind.replace("_", " ")} · {current.status}
+          </Badge>
+        </div>
+
+        {enableZoom && (
+          <div className="flex items-center gap-1">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={zoom <= 50}
+              onClick={() => setZoom((z) => Math.max(50, z - 25))}
+              title="Zoom out"
+            >
+              <ZoomOut className="size-3.5" />
+            </Button>
+            <span className="min-w-[3rem] text-center text-xs font-medium">{zoom}%</span>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={zoom >= 200}
+              onClick={() => setZoom((z) => Math.min(200, z + 25))}
+              title="Zoom in"
+            >
+              <ZoomIn className="size-3.5" />
+            </Button>
+          </div>
+        )}
+      </div>
+
+      {current.error && (
+        <div className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive">
+          Page/image processing error: {current.error}
+        </div>
+      )}
+
+      <div className="grid gap-4 md:grid-cols-2">
+        <div className="rounded-md border border-border bg-muted/20 p-3">
+          <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            Original
+          </p>
+          <div className="max-h-[28rem] overflow-auto rounded border border-border bg-background p-2">
+            {origUrl ? (
+              <img
+                src={origUrl}
+                alt={`Original ${current.page_number}`}
+                style={{ width: `${zoom}%`, maxWidth: zoom > 100 ? "none" : "100%" }}
+                className="mx-auto block h-auto rounded object-contain"
+              />
+            ) : (
+              <p className="py-10 text-center text-xs text-muted-foreground">Preview unavailable</p>
+            )}
+          </div>
+        </div>
+        <div className="rounded-md border border-primary/30 bg-primary/5 p-3">
+          <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-primary">
+            {processedLabel}
+          </p>
+          <div className="max-h-[28rem] overflow-auto rounded border border-border bg-background p-2">
+            {procUrl ? (
+              <img
+                src={procUrl}
+                alt={`${processedLabel} ${current.page_number}`}
+                style={{ width: `${zoom}%`, maxWidth: zoom > 100 ? "none" : "100%" }}
+                className="mx-auto block h-auto rounded object-contain"
+              />
+            ) : (
+              <p className="py-10 text-center text-xs text-muted-foreground">
+                Processed preview unavailable
+              </p>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 /* ── Tab 1: Generate ─────────────────────────────────────────────── */
@@ -438,6 +598,7 @@ function EnhanceTab() {
   const [processing, setProcessing] = useState(false);
   const [mode, setMode] = useState("professional");
   const [result, setResult] = useState<EnhanceResult | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [fileName, setFileName] = useState("");
 
   const handleFile = useCallback(
@@ -445,6 +606,7 @@ function EnhanceTab() {
       if (!file || !sessionId) return;
       setProcessing(true);
       setResult(null);
+      setErrorMsg(null);
       setFileName(file.name);
       try {
         const uploaded = await uploadFile(file, sessionId);
@@ -458,21 +620,25 @@ function EnhanceTab() {
             language,
           }),
         });
-        if (!response.ok) {
-          const err = await response.json().catch(() => ({ error: "Enhancement failed" }));
-          throw new Error(err.error || "Enhancement failed");
+        const data = await response.json().catch(() => ({ error: "Enhancement failed" }));
+        if (!response.ok || !data.success) {
+          throw new Error(data.error || "Enhancement failed");
         }
-        const data = await response.json();
         setResult(data as EnhanceResult);
         toast.success("Document enhanced successfully!");
       } catch (error) {
-        toast.error(error instanceof Error ? error.message : "Enhancement failed.");
+        const msg = error instanceof Error ? error.message : "Enhancement failed.";
+        setErrorMsg(msg);
+        toast.error(msg);
       } finally {
         setProcessing(false);
+        if (fileInputRef.current) fileInputRef.current.value = "";
       }
     },
     [sessionId, language, mode],
   );
+
+  const downloadUrl = backendFileUrl(result?.output_file?.download_url || result?.download_url);
 
   return (
     <div className="space-y-6">
@@ -502,7 +668,7 @@ function EnhanceTab() {
             <input
               ref={fileInputRef}
               type="file"
-              accept="image/*,application/pdf,.doc,.docx,.txt"
+              accept="image/*,application/pdf,.docx,.txt"
               className="hidden"
               disabled={processing}
               onChange={(event) => void handleFile(event.target.files?.[0])}
@@ -513,46 +679,63 @@ function EnhanceTab() {
               <Upload className="size-7 text-primary" />
             )}
             <span className="mt-3 text-sm font-medium">
-              {processing ? "Enhancing your document…" : "Upload a document to enhance"}
+              {processing ? `Enhancing ${fileName}…` : "Upload a document to enhance"}
             </span>
             <span className="mt-1 text-xs text-muted-foreground">
-              PDF, Word, text, or image — up to 20 MB
+              Images (JPG, PNG, TIFF, BMP, WEBP), PDFs, DOCX, or TXT — up to 50 MB
             </span>
           </label>
+
+          {errorMsg && (
+            <div className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive">
+              {errorMsg}
+            </div>
+          )}
         </CardContent>
       </Card>
 
       {result && result.success && (
         <Card>
-          <CardHeader className="flex-row items-center justify-between gap-2">
-            <CardTitle className="font-serif text-base">
-              Enhanced: {fileName}
-            </CardTitle>
-            <div className="flex gap-2">
+          <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
+            <div>
+              <CardTitle className="font-serif text-base">
+                Enhanced: {result.filename || fileName}
+              </CardTitle>
+              {result.quality_assessment && (
+                <p className="mt-1 text-xs text-muted-foreground">{result.quality_assessment}</p>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-2">
               <Badge variant="secondary">{result.mode}</Badge>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  navigator.clipboard.writeText(result.enhanced_text);
-                  toast.success("Enhanced text copied!");
-                }}
-              >
-                <Copy className="size-4" /> Copy
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => downloadExport(result.enhanced_text, `Enhanced ${fileName}`, "docx")}
-              >
-                <FileDown className="size-4" /> Word
-              </Button>
+              {result.total_pages !== undefined && result.total_pages > 0 && (
+                <Badge variant="outline">
+                  {result.processed_pages ?? 0}/{result.total_pages} processed
+                  {(result.failed_pages ?? 0) > 0 ? ` (${result.failed_pages} failed)` : ""}
+                </Badge>
+              )}
+              {downloadUrl && (
+                <Button size="sm" onClick={() => window.open(downloadUrl, "_blank")}>
+                  <Download className="size-4" /> Download {result.file_kind?.toUpperCase() || "File"}
+                </Button>
+              )}
+              {result.enhanced_text && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    navigator.clipboard.writeText(result.enhanced_text);
+                    toast.success("Enhanced text copied!");
+                  }}
+                >
+                  <Copy className="size-4" /> Copy Text
+                </Button>
+              )}
             </div>
           </CardHeader>
-          <CardContent className="space-y-4">
-            {result.improvements.length > 0 && (
+          <CardContent className="space-y-5">
+            {result.improvements && result.improvements.length > 0 && (
               <div>
-                <h3 className="font-serif text-sm font-semibold mb-2">Improvements Made</h3>
+                <h3 className="font-serif text-sm font-semibold mb-2">Operations & Improvements</h3>
                 <ul className="list-disc space-y-1 pl-4 text-sm text-muted-foreground">
                   {result.improvements.map((item, i) => (
                     <li key={i}>{item}</li>
@@ -560,9 +743,23 @@ function EnhanceTab() {
                 </ul>
               </div>
             )}
-            <div className="rounded-md border border-border p-4">
-              <MarkdownText content={result.enhanced_text} />
-            </div>
+
+            <VisualComparisonViewer
+              pages={result.pages}
+              fallbackOriginal={result.original_preview_url}
+              fallbackProcessed={result.preview_url}
+              processedLabel="Enhanced"
+              enableZoom
+            />
+
+            {result.enhanced_text && (
+              <div>
+                <h3 className="font-serif text-sm font-semibold mb-2">Enhanced Text</h3>
+                <div className="rounded-md border border-border p-4 max-h-96 overflow-y-auto">
+                  <MarkdownText content={result.enhanced_text} />
+                </div>
+              </div>
+            )}
           </CardContent>
         </Card>
       )}
@@ -575,8 +772,10 @@ function EnhanceTab() {
 function RestoreTab() {
   const sessionId = useSessionId();
   const { language } = useLanguage();
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [processing, setProcessing] = useState(false);
   const [result, setResult] = useState<RestoreResult | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [fileName, setFileName] = useState("");
 
   const handleFile = useCallback(
@@ -584,6 +783,7 @@ function RestoreTab() {
       if (!file || !sessionId) return;
       setProcessing(true);
       setResult(null);
+      setErrorMsg(null);
       setFileName(file.name);
       try {
         const uploaded = await uploadFile(file, sessionId);
@@ -592,20 +792,26 @@ function RestoreTab() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ sessionId, documentId: uploaded.id, language }),
         });
-        if (!response.ok) {
-          const err = await response.json().catch(() => ({ error: "Restoration failed" }));
-          throw new Error(err.error || "Restoration failed");
+        const data = await response.json().catch(() => ({ error: "Restoration failed" }));
+        if (!response.ok || !data.success) {
+          throw new Error(data.error || "Restoration failed");
         }
-        const data = await response.json();
         setResult(data as RestoreResult);
         toast.success("Document restored!");
       } catch (error) {
-        toast.error(error instanceof Error ? error.message : "Restoration failed.");
+        const msg = error instanceof Error ? error.message : "Restoration failed.";
+        setErrorMsg(msg);
+        toast.error(msg);
       } finally {
         setProcessing(false);
+        if (fileInputRef.current) fileInputRef.current.value = "";
       }
     },
     [sessionId, language],
+  );
+
+  const downloadUrl = backendFileUrl(
+    result?.output_file?.download_url || result?.download_url || result?.restored_path,
   );
 
   return (
@@ -616,15 +822,16 @@ function RestoreTab() {
             <RefreshCw className="size-5 text-primary" /> Document Restoration
           </CardTitle>
         </CardHeader>
-        <CardContent>
-          <p className="text-sm text-muted-foreground mb-4">
-            Upload old, faded, blurred, or damaged documents. The AI will enhance the image
-            quality, extract text using advanced OCR, and produce a clean digital copy.
+        <CardContent className="space-y-4">
+          <p className="text-sm text-muted-foreground">
+            Upload faded, blurred, skewed, unevenly lit, or damaged scans (Images, PDFs, or DOCX with embedded scans).
+            Original files are preserved unchanged.
           </p>
           <label className="flex cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed border-border bg-muted/30 px-6 py-10 text-center transition-colors hover:bg-muted/60">
             <input
+              ref={fileInputRef}
               type="file"
-              accept="image/*,application/pdf"
+              accept="image/*,application/pdf,.docx"
               className="hidden"
               disabled={processing}
               onChange={(event) => void handleFile(event.target.files?.[0])}
@@ -636,42 +843,63 @@ function RestoreTab() {
             )}
             <span className="mt-3 text-sm font-medium">
               {processing
-                ? "Restoring — this may take a moment…"
+                ? `Restoring ${fileName} — this may take a moment…`
                 : "Upload a faded, blurred, or damaged document"}
             </span>
             <span className="mt-1 text-xs text-muted-foreground">
-              Scanned images and PDFs work best
+              Supports Images (JPG, PNG, TIFF, BMP, WEBP), PDFs, and DOCX
             </span>
           </label>
+
+          {errorMsg && (
+            <div className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive">
+              {errorMsg}
+            </div>
+          )}
         </CardContent>
       </Card>
 
       {result && result.success && (
         <Card>
-          <CardHeader className="flex-row items-center justify-between gap-2">
-            <CardTitle className="font-serif text-base">
-              Restored: {fileName}
-            </CardTitle>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                navigator.clipboard.writeText(result.extracted_text);
-                toast.success("Extracted text copied!");
-              }}
-            >
-              <Copy className="size-4" /> Copy Text
-            </Button>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="flex flex-wrap gap-2">
-              <Badge variant="secondary">
-                Quality: {result.quality_assessment}
-              </Badge>
+          <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
+            <div>
+              <CardTitle className="font-serif text-base">
+                Restored: {result.filename || fileName}
+              </CardTitle>
+              {result.quality_assessment && (
+                <p className="mt-1 text-xs text-muted-foreground">{result.quality_assessment}</p>
+              )}
             </div>
-            {result.improvements.length > 0 && (
+            <div className="flex flex-wrap gap-2">
+              {result.total_pages !== undefined && result.total_pages > 0 && (
+                <Badge variant="outline">
+                  {result.processed_pages ?? 0}/{result.total_pages} processed
+                  {(result.failed_pages ?? 0) > 0 ? ` (${result.failed_pages} failed)` : ""}
+                </Badge>
+              )}
+              {downloadUrl && (
+                <Button size="sm" onClick={() => window.open(downloadUrl, "_blank")}>
+                  <Download className="size-4" /> Download Restored {result.file_kind?.toUpperCase() || "File"}
+                </Button>
+              )}
+              {result.extracted_text && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    navigator.clipboard.writeText(result.extracted_text);
+                    toast.success("Extracted text copied!");
+                  }}
+                >
+                  <Copy className="size-4" /> Copy Text
+                </Button>
+              )}
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-5">
+            {result.improvements && result.improvements.length > 0 && (
               <div>
-                <h3 className="font-serif text-sm font-semibold mb-2">Processing Steps</h3>
+                <h3 className="font-serif text-sm font-semibold mb-2">Operations Performed</h3>
                 <ul className="list-disc space-y-1 pl-4 text-sm text-muted-foreground">
                   {result.improvements.map((item, i) => (
                     <li key={i}>{item}</li>
@@ -679,24 +907,30 @@ function RestoreTab() {
                 </ul>
               </div>
             )}
-            <div>
-              <h3 className="font-serif text-sm font-semibold mb-2">Extracted Text</h3>
-              <div className="rounded-md border border-border p-4 max-h-96 overflow-y-auto">
-                <pre className="whitespace-pre-wrap text-sm leading-relaxed text-foreground/80">
-                  {result.extracted_text}
-                </pre>
+
+            <VisualComparisonViewer
+              pages={result.pages}
+              fallbackOriginal={result.original_preview_url}
+              fallbackProcessed={result.preview_url}
+              processedLabel="Restored"
+              enableZoom
+            />
+
+            {result.extracted_text && (
+              <div>
+                <h3 className="font-serif text-sm font-semibold mb-2">Extracted / Recovered Text</h3>
+                <div className="rounded-md border border-border p-4 max-h-96 overflow-y-auto">
+                  <pre className="whitespace-pre-wrap text-sm leading-relaxed text-foreground/80">
+                    {result.extracted_text}
+                  </pre>
+                </div>
               </div>
-            </div>
-            {result.restored_path && (
-              <Button
-                variant="outline"
-                onClick={() => {
-                  const fileName = result.restored_path!.split("/").pop() || result.restored_path!.split("\\").pop();
-                  window.open(`${BACKEND_URL}/api/document-intelligence/enhanced/${fileName}`, "_blank");
-                }}
-              >
-                <Download className="size-4" /> Download Enhanced Image
-              </Button>
+            )}
+
+            {result.disclaimer && (
+              <div className="rounded-md border border-border bg-muted/40 p-3 text-xs text-muted-foreground">
+                ℹ️ {result.disclaimer}
+              </div>
             )}
           </CardContent>
         </Card>
@@ -931,8 +1165,10 @@ function AnalyzeTab() {
 function AuthenticityTab() {
   const sessionId = useSessionId();
   const { language } = useLanguage();
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [processing, setProcessing] = useState(false);
   const [result, setResult] = useState<AuthenticityResult | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [fileName, setFileName] = useState("");
 
   const handleFile = useCallback(
@@ -940,6 +1176,7 @@ function AuthenticityTab() {
       if (!file || !sessionId) return;
       setProcessing(true);
       setResult(null);
+      setErrorMsg(null);
       setFileName(file.name);
       try {
         const uploaded = await uploadFile(file, sessionId);
@@ -951,17 +1188,19 @@ function AuthenticityTab() {
             body: JSON.stringify({ sessionId, documentId: uploaded.id, language }),
           },
         );
-        if (!response.ok) {
-          const err = await response.json().catch(() => ({ error: "Assessment failed" }));
-          throw new Error(err.error || "Assessment failed");
+        const data = await response.json().catch(() => ({ error: "Assessment failed" }));
+        if (!response.ok || !data.success) {
+          throw new Error(data.error || "Assessment failed");
         }
-        const data = await response.json();
         setResult(data as AuthenticityResult);
         toast.success("Authenticity assessment complete!");
       } catch (error) {
-        toast.error(error instanceof Error ? error.message : "Assessment failed.");
+        const msg = error instanceof Error ? error.message : "Assessment failed.";
+        setErrorMsg(msg);
+        toast.error(msg);
       } finally {
         setProcessing(false);
+        if (fileInputRef.current) fileInputRef.current.value = "";
       }
     },
     [sessionId, language],
@@ -975,10 +1214,18 @@ function AuthenticityTab() {
     return "text-muted-foreground";
   };
 
+  const checkIcon = (status: string) => {
+    const s = status.toLowerCase();
+    if (s === "passed") return <CheckCircle2 className="size-4 text-green-600 shrink-0" />;
+    if (s === "warning") return <AlertTriangle className="size-4 text-yellow-600 shrink-0" />;
+    if (s === "failed") return <XCircle className="size-4 text-red-600 shrink-0" />;
+    return <Info className="size-4 text-muted-foreground shrink-0" />;
+  };
+
   const severityIcon = (severity: string) => {
     const s = severity.toLowerCase();
     if (s.includes("low") || s.includes("info"))
-      return <CheckCircle2 className="size-4 text-green-500 shrink-0" />;
+      return <Info className="size-4 text-blue-500 shrink-0" />;
     if (s.includes("medium") || s.includes("warning"))
       return <AlertTriangle className="size-4 text-yellow-500 shrink-0" />;
     return <XCircle className="size-4 text-red-500 shrink-0" />;
@@ -989,19 +1236,19 @@ function AuthenticityTab() {
       <Card>
         <CardHeader>
           <CardTitle className="font-serif text-base flex items-center gap-2">
-            <Shield className="size-5 text-primary" /> Authenticity Assessment
+            <Shield className="size-5 text-primary" /> Authenticity &amp; Integrity Assessment
           </CardTitle>
         </CardHeader>
-        <CardContent>
-          <p className="text-sm text-muted-foreground mb-4">
-            Upload a document to check for signs of tampering, inconsistencies,
-            or suspicious elements. The assessment analyzes metadata, structure,
-            text consistency, and visual properties.
+        <CardContent className="space-y-4">
+          <p className="text-sm text-muted-foreground">
+            Upload a PDF, DOCX, or Image to inspect file integrity (SHA-256), metadata,
+            document structure, digital signature presence, text consistency, and visual indicators.
           </p>
           <label className="flex cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed border-border bg-muted/30 px-6 py-10 text-center transition-colors hover:bg-muted/60">
             <input
+              ref={fileInputRef}
               type="file"
-              accept="image/*,application/pdf,.doc,.docx"
+              accept="image/*,application/pdf,.docx,.txt"
               className="hidden"
               disabled={processing}
               onChange={(event) => void handleFile(event.target.files?.[0])}
@@ -1013,10 +1260,19 @@ function AuthenticityTab() {
             )}
             <span className="mt-3 text-sm font-medium">
               {processing
-                ? "Assessing authenticity…"
+                ? `Inspecting ${fileName}…`
                 : "Upload a document to verify"}
             </span>
+            <span className="mt-1 text-xs text-muted-foreground">
+              PDF, DOCX, or Image — up to 50 MB
+            </span>
           </label>
+
+          {errorMsg && (
+            <div className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive">
+              {errorMsg}
+            </div>
+          )}
         </CardContent>
       </Card>
 
@@ -1024,26 +1280,105 @@ function AuthenticityTab() {
         <Card>
           <CardHeader>
             <CardTitle className="font-serif text-base">
-              Assessment: {fileName}
+              Assessment: {result.document_info?.filename || result.filename || fileName}
             </CardTitle>
+            {result.summary && (
+              <p className="mt-1 text-sm text-muted-foreground">{result.summary}</p>
+            )}
           </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="flex flex-wrap gap-3">
-              <div className="rounded-md border border-border p-3 text-center min-w-[120px]">
-                <p className="text-xs text-muted-foreground">Risk Level</p>
-                <p className={`text-lg font-bold ${riskColor(result.overall_risk_level)}`}>
+          <CardContent className="space-y-6">
+            {/* 1. Overall Analysis Status */}
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div className="rounded-md border border-border p-3">
+                <p className="text-xs text-muted-foreground">Verification Status</p>
+                <p className="mt-1 text-sm font-semibold">
+                  {result.verification_status || "Completed"}
+                </p>
+              </div>
+              <div className="rounded-md border border-border p-3">
+                <p className="text-xs text-muted-foreground">Risk Indicator</p>
+                <p className={`mt-1 text-lg font-bold ${riskColor(result.overall_risk_level)}`}>
                   {result.overall_risk_level}
                 </p>
               </div>
-              <div className="rounded-md border border-border p-3 text-center min-w-[120px]">
-                <p className="text-xs text-muted-foreground">Confidence</p>
-                <p className="text-lg font-bold">{result.confidence}</p>
+              <div className="rounded-md border border-border p-3">
+                <p className="text-xs text-muted-foreground">Assessment Detail</p>
+                <p className="mt-1 text-sm font-semibold">{result.confidence}</p>
               </div>
             </div>
 
-            {result.findings.length > 0 && (
+            {/* 2. Document Information */}
+            {result.document_info && (
+              <div className="rounded-md border border-border bg-muted/20 p-4 space-y-2">
+                <h3 className="font-serif text-sm font-semibold">Document Information</h3>
+                <div className="grid gap-2 text-xs sm:grid-cols-2 lg:grid-cols-4">
+                  <div>
+                    <span className="text-muted-foreground">Filename: </span>
+                    <span className="font-medium break-all">{result.document_info.filename}</span>
+                  </div>
+                  <div>
+                    <span className="text-muted-foreground">Format: </span>
+                    <span className="font-medium">{result.document_info.file_type}</span>
+                  </div>
+                  <div>
+                    <span className="text-muted-foreground">Size: </span>
+                    <span className="font-medium">{formatBytes(result.document_info.file_size)}</span>
+                  </div>
+                  <div>
+                    <span className="text-muted-foreground">SHA-256: </span>
+                    <span className="font-mono break-all">{result.document_info.sha256}</span>
+                  </div>
+                </div>
+                {result.document_info.metadata && Object.keys(result.document_info.metadata).length > 0 && (
+                  <details className="pt-2">
+                    <summary className="cursor-pointer text-xs font-medium text-primary">
+                      View extracted metadata ({Object.keys(result.document_info.metadata).length} fields)
+                    </summary>
+                    <div className="mt-2 grid gap-1.5 text-xs sm:grid-cols-2">
+                      {Object.entries(result.document_info.metadata).map(([k, v]) => (
+                        <div key={k} className="truncate">
+                          <span className="text-muted-foreground">{k}: </span>
+                          <span className="font-mono">{String(v)}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </details>
+                )}
+              </div>
+            )}
+
+            {/* 3. Individual Verification Checks */}
+            {result.checks && result.checks.length > 0 && (
               <div>
-                <h3 className="font-serif text-sm font-semibold mb-2">Findings</h3>
+                <h3 className="font-serif text-sm font-semibold mb-2">Verification Checks</h3>
+                <div className="space-y-2">
+                  {result.checks.map((chk, idx) => (
+                    <div key={idx} className="flex items-start gap-2.5 rounded-md border border-border p-3">
+                      {checkIcon(chk.status)}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-sm font-medium">{chk.name}</span>
+                          <Badge variant={chk.status === "warning" ? "destructive" : "secondary"} className="text-[11px]">
+                            {chk.result}
+                          </Badge>
+                        </div>
+                        <p className="mt-1 text-xs text-muted-foreground">{chk.explanation}</p>
+                        {chk.evidence && (
+                          <p className="mt-1 font-mono text-[11px] text-foreground/75">{chk.evidence}</p>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* 4. Findings */}
+            <div>
+              <h3 className="font-serif text-sm font-semibold mb-2">
+                Findings ({result.findings?.length ?? 0})
+              </h3>
+              {result.findings && result.findings.length > 0 ? (
                 <div className="space-y-2">
                   {result.findings.map((finding, i) => (
                     <div
@@ -1057,20 +1392,31 @@ function AuthenticityTab() {
                           <Badge variant="outline" className="ml-2 text-[10px]">
                             {finding.category}
                           </Badge>
+                          <Badge variant="secondary" className="ml-1 text-[10px]">
+                            {finding.severity}
+                          </Badge>
                         </p>
                         <p className="mt-1 text-xs text-muted-foreground">
                           {finding.details}
                         </p>
+                        {finding.recommendation && (
+                          <p className="mt-1 text-xs text-primary">{finding.recommendation}</p>
+                        )}
                       </div>
                     </div>
                   ))}
                 </div>
-              </div>
-            )}
+              ) : (
+                <p className="rounded-md border border-border bg-muted/20 p-3 text-xs text-muted-foreground">
+                  No metadata, structural, or consistency anomalies were flagged during automated inspection.
+                </p>
+              )}
+            </div>
 
-            {result.recommendations.length > 0 && (
+            {/* 5. Recommendations & Limitations */}
+            {result.recommendations && result.recommendations.length > 0 && (
               <div>
-                <h3 className="font-serif text-sm font-semibold mb-2">Recommendations</h3>
+                <h3 className="font-serif text-sm font-semibold mb-2">Recommended Verification Steps</h3>
                 <ul className="list-disc space-y-1 pl-4 text-sm text-muted-foreground">
                   {result.recommendations.map((rec, i) => (
                     <li key={i}>{rec}</li>
@@ -1079,8 +1425,16 @@ function AuthenticityTab() {
               </div>
             )}
 
-            <div className="rounded-md border border-yellow-200 bg-yellow-50 dark:border-yellow-900 dark:bg-yellow-950/30 p-3 text-xs text-yellow-800 dark:text-yellow-200">
-              ⚠️ {result.disclaimer}
+            <div className="rounded-md border border-yellow-200 bg-yellow-50 dark:border-yellow-900 dark:bg-yellow-950/30 p-3 text-xs text-yellow-800 dark:text-yellow-200 space-y-1">
+              <p className="font-semibold">⚠️ Limitations &amp; Legal Disclaimer</p>
+              <p>{result.disclaimer}</p>
+              {result.limitations && result.limitations.length > 0 && (
+                <ul className="list-disc pl-4 pt-1 space-y-0.5">
+                  {result.limitations.map((lim, i) => (
+                    <li key={i}>{lim}</li>
+                  ))}
+                </ul>
+              )}
             </div>
           </CardContent>
         </Card>
@@ -1098,11 +1452,13 @@ function CompareTab() {
   const [file1, setFile1] = useState<File | null>(null);
   const [file2, setFile2] = useState<File | null>(null);
   const [result, setResult] = useState<CompareResult | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const handleCompare = useCallback(async () => {
     if (!file1 || !file2 || !sessionId) return;
     setProcessing(true);
     setResult(null);
+    setErrorMsg(null);
     try {
       const [uploaded1, uploaded2] = await Promise.all([
         uploadFile(file1, sessionId),
@@ -1118,15 +1474,16 @@ function CompareTab() {
           language,
         }),
       });
-      if (!response.ok) {
-        const err = await response.json().catch(() => ({ error: "Comparison failed" }));
-        throw new Error(err.error || "Comparison failed");
+      const data = await response.json().catch(() => ({ error: "Comparison failed" }));
+      if (!response.ok || !data.success) {
+        throw new Error(data.error || "Comparison failed");
       }
-      const data = await response.json();
       setResult(data as CompareResult);
       toast.success("Comparison complete!");
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Comparison failed.");
+      const msg = error instanceof Error ? error.message : "Comparison failed.";
+      setErrorMsg(msg);
+      toast.error(msg);
     } finally {
       setProcessing(false);
     }
@@ -1138,6 +1495,11 @@ function CompareTab() {
     return "border-yellow-200 bg-yellow-50 dark:border-yellow-900 dark:bg-yellow-950/30";
   };
 
+  const reportUrl = backendFileUrl(result?.report_download_url);
+  const preview1Url = backendFileUrl(result?.doc1_preview_url);
+  const preview2Url = backendFileUrl(result?.doc2_preview_url);
+  const visualDiffUrl = backendFileUrl(result?.visual_diff_url);
+
   return (
     <div className="space-y-6">
       <Card>
@@ -1148,18 +1510,19 @@ function CompareTab() {
         </CardHeader>
         <CardContent className="space-y-4">
           <p className="text-sm text-muted-foreground">
-            Upload two documents to compare. The AI will identify differences,
-            categorize changes, and provide a semantic analysis.
+            Upload two PDFs, two DOCX files, two Images, or text documents to compare differences,
+            statistics, side-by-side previews, and download a comparison report.
           </p>
           <div className="grid gap-4 sm:grid-cols-2">
             <label className="flex cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed border-border bg-muted/30 p-6 text-center transition-colors hover:bg-muted/60">
               <input
                 type="file"
-                accept="image/*,application/pdf,.doc,.docx,.txt"
+                accept="image/*,application/pdf,.docx,.txt"
                 className="hidden"
                 onChange={(e) => {
                   setFile1(e.target.files?.[0] ?? null);
                   setResult(null);
+                  setErrorMsg(null);
                 }}
               />
               <FileText className="size-6 text-primary" />
@@ -1173,11 +1536,12 @@ function CompareTab() {
             <label className="flex cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed border-border bg-muted/30 p-6 text-center transition-colors hover:bg-muted/60">
               <input
                 type="file"
-                accept="image/*,application/pdf,.doc,.docx,.txt"
+                accept="image/*,application/pdf,.docx,.txt"
                 className="hidden"
                 onChange={(e) => {
                   setFile2(e.target.files?.[0] ?? null);
                   setResult(null);
+                  setErrorMsg(null);
                 }}
               />
               <FileText className="size-6 text-primary" />
@@ -1204,60 +1568,196 @@ function CompareTab() {
               </>
             )}
           </Button>
+
+          {errorMsg && (
+            <div className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive">
+              {errorMsg}
+            </div>
+          )}
         </CardContent>
       </Card>
 
       {result && result.success && (
         <Card>
-          <CardHeader>
-            <CardTitle className="font-serif text-base">Comparison Results</CardTitle>
+          <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
+            <div>
+              <CardTitle className="font-serif text-base">
+                Comparison: {result.document1?.filename} vs {result.document2?.filename}
+              </CardTitle>
+              {result.comparison_type && (
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Mode: {result.comparison_type.replace(/_/g, " ")}
+                </p>
+              )}
+            </div>
+            {reportUrl && (
+              <Button variant="outline" size="sm" onClick={() => window.open(reportUrl, "_blank")}>
+                <Download className="size-4" /> Download Report (.md)
+              </Button>
+            )}
           </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="flex flex-wrap gap-3">
-              <div className="rounded-md border border-border p-3 text-center min-w-[140px]">
+          <CardContent className="space-y-5">
+            {/* 1. Difference Statistics */}
+            <div className="grid gap-3 grid-cols-2 sm:grid-cols-5">
+              <div className="rounded-md border border-border p-3 text-center">
                 <p className="text-xs text-muted-foreground">Similarity</p>
                 <p className="text-2xl font-bold text-primary">
-                  {Math.round(result.similarity_score * 100)}%
+                  {result.similarity_percentage ?? Math.round((result.similarity_score ?? 0) * 100)}%
                 </p>
               </div>
-              <div className="rounded-md border border-border p-3 text-center min-w-[140px]">
-                <p className="text-xs text-muted-foreground">Changes Found</p>
-                <p className="text-2xl font-bold">{result.changes.length}</p>
+              <div className="rounded-md border border-border p-3 text-center">
+                <p className="text-xs text-muted-foreground">Changes</p>
+                <p className="text-2xl font-bold">{result.changes?.length ?? 0}</p>
+              </div>
+              <div className="rounded-md border border-border p-3 text-center">
+                <p className="text-xs text-muted-foreground">Added</p>
+                <p className="text-2xl font-bold text-green-600">
+                  {String(result.statistics?.["lines_added"] ?? 0)}
+                </p>
+              </div>
+              <div className="rounded-md border border-border p-3 text-center">
+                <p className="text-xs text-muted-foreground">Removed</p>
+                <p className="text-2xl font-bold text-red-600">
+                  {String(result.statistics?.["lines_removed"] ?? 0)}
+                </p>
+              </div>
+              <div className="rounded-md border border-border p-3 text-center">
+                <p className="text-xs text-muted-foreground">Unchanged</p>
+                <p className="text-2xl font-bold text-muted-foreground">
+                  {String(result.statistics?.["lines_unchanged"] ?? 0)}
+                </p>
               </div>
             </div>
 
-            <div>
-              <h3 className="font-serif text-sm font-semibold mb-2">Summary</h3>
-              <MarkdownText content={result.summary} />
+            {/* 2. Summary / Identical state */}
+            <div className="rounded-md border border-border bg-muted/20 p-4">
+              <h3 className="font-serif text-sm font-semibold mb-1">Summary</h3>
+              <p className="text-sm">
+                {result.identical ? "No meaningful differences detected." : result.summary}
+              </p>
             </div>
 
-            {result.changes.length > 0 && (
+            {/* 3. Side-by-Side Image / PDF Previews + Visual Diff */}
+            {(preview1Url || preview2Url || visualDiffUrl) && (
+              <div className="space-y-2">
+                <h3 className="font-serif text-sm font-semibold">Visual Side-by-Side Comparison</h3>
+                <div className={`grid gap-4 ${visualDiffUrl ? "md:grid-cols-3" : "md:grid-cols-2"}`}>
+                  {preview1Url && (
+                    <div className="rounded-md border border-border p-2">
+                      <p className="mb-1 text-xs font-medium text-muted-foreground truncate">
+                        {result.document1?.filename}
+                      </p>
+                      <img src={preview1Url} alt="Document 1" className="max-h-72 mx-auto rounded object-contain" />
+                    </div>
+                  )}
+                  {preview2Url && (
+                    <div className="rounded-md border border-border p-2">
+                      <p className="mb-1 text-xs font-medium text-muted-foreground truncate">
+                        {result.document2?.filename}
+                      </p>
+                      <img src={preview2Url} alt="Document 2" className="max-h-72 mx-auto rounded object-contain" />
+                    </div>
+                  )}
+                  {visualDiffUrl && (
+                    <div className="rounded-md border border-primary/40 bg-primary/5 p-2">
+                      <p className="mb-1 text-xs font-medium text-primary">
+                        Visual Difference Overlay
+                      </p>
+                      <img src={visualDiffUrl} alt="Visual Diff" className="max-h-72 mx-auto rounded object-contain" />
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Side-by-side text previews when comparing text/DOCX */}
+            {(result.doc1_preview || result.doc2_preview) && (
+              <div className="grid gap-4 md:grid-cols-2">
+                <div className="rounded-md border border-border p-3">
+                  <p className="mb-2 text-xs font-semibold text-muted-foreground truncate">
+                    {result.document1?.filename} (Preview)
+                  </p>
+                  <pre className="max-h-56 overflow-y-auto whitespace-pre-wrap text-xs text-foreground/80">
+                    {result.doc1_preview}
+                  </pre>
+                </div>
+                <div className="rounded-md border border-border p-3">
+                  <p className="mb-2 text-xs font-semibold text-muted-foreground truncate">
+                    {result.document2?.filename} (Preview)
+                  </p>
+                  <pre className="max-h-56 overflow-y-auto whitespace-pre-wrap text-xs text-foreground/80">
+                    {result.doc2_preview}
+                  </pre>
+                </div>
+              </div>
+            )}
+
+            {/* Page-by-page differences for PDFs */}
+            {result.page_differences && result.page_differences.length > 0 && (
               <div>
-                <h3 className="font-serif text-sm font-semibold mb-2">Changes</h3>
+                <h3 className="font-serif text-sm font-semibold mb-2">Page-by-Page Status</h3>
+                <div className="flex flex-wrap gap-2">
+                  {result.page_differences.map((pg) => (
+                    <Badge
+                      key={pg.page_number}
+                      variant={pg.status === "unchanged" ? "secondary" : "outline"}
+                      className="text-xs"
+                    >
+                      Page {pg.page_number}: {pg.status} ({Math.round(pg.similarity_score * 100)}%)
+                    </Badge>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* 4. Detailed Changes */}
+            {result.changes && result.changes.length > 0 && (
+              <div>
+                <h3 className="font-serif text-sm font-semibold mb-2">Detailed Changes</h3>
                 <div className="space-y-2 max-h-96 overflow-y-auto">
                   {result.changes.map((change, i) => (
                     <div
                       key={i}
                       className={`rounded-md border p-3 ${changeColor(change.type)}`}
                     >
-                      <div className="flex items-center gap-2 mb-1">
+                      <div className="flex flex-wrap items-center gap-2 mb-1">
                         <Badge variant="outline" className="text-[10px]">
                           {change.type}
                         </Badge>
                         <Badge variant="secondary" className="text-[10px]">
                           {change.category}
                         </Badge>
+                        {change.location && (
+                          <span className="text-[11px] text-muted-foreground">{change.location}</span>
+                        )}
                       </div>
                       <p className="text-sm">{change.description}</p>
+                      {(change.original || change.modified) && (
+                        <div className="mt-2 grid gap-2 text-xs sm:grid-cols-2">
+                          {change.original && (
+                            <div className="rounded bg-background/70 p-2">
+                              <span className="font-semibold text-red-600">Original: </span>
+                              <span className="whitespace-pre-wrap">{change.original}</span>
+                            </div>
+                          )}
+                          {change.modified && (
+                            <div className="rounded bg-background/70 p-2">
+                              <span className="font-semibold text-green-600">Modified: </span>
+                              <span className="whitespace-pre-wrap">{change.modified}</span>
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>
               </div>
             )}
 
+            {/* 5. Semantic Analysis */}
             {result.semantic_analysis && (
               <div>
-                <h3 className="font-serif text-sm font-semibold mb-2">Semantic Analysis</h3>
+                <h3 className="font-serif text-sm font-semibold mb-2">Legal Analysis</h3>
                 <div className="rounded-md border border-border p-4">
                   <MarkdownText content={result.semantic_analysis} />
                 </div>
