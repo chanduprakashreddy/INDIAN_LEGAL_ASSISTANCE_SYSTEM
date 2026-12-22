@@ -133,20 +133,100 @@ export type ProcessedPageResult = {
   filename?: string;
   kind: string;
   status: string;
+  verdict?: string;
   operations_performed: string[];
   original_preview_url?: string | null;
   processed_preview_url?: string | null;
   error?: string | null;
 };
 
-export type OutputFileInfo = {
-  filename: string;
-  download_url: string;
-  preview_url?: string | null;
-  sha256?: string;
+export type QualityIssue = {
+  code: string;
+  severity: string;
+  label: string;
 };
 
-export type EnhanceResult = {
+export type QualityAnalysis = {
+  width?: number;
+  height?: number;
+  color_space?: string;
+  resolution?: string;
+  image_kind?: string;
+  mean_brightness?: number;
+  paper_bg_brightness?: number;
+  text_paper_separation?: number;
+  contrast_std?: number;
+  noise_sigma?: number;
+  edge_sharpness?: number;
+  skew_angle?: number;
+  bg_illumination_range?: number;
+  has_colored_stamps_or_markings?: boolean;
+  has_stamps_or_signatures?: boolean;
+  has_tables?: boolean;
+  detected_elements?: string[];
+  overall_condition?: string;
+  issues?: QualityIssue[];
+};
+
+export type PlanOperation = {
+  key?: string;
+  operation: string;
+  reason: string;
+};
+
+export type ProcessingPlan = {
+  preset: string;
+  is_noop: boolean;
+  summary: string;
+  selected_operations: PlanOperation[];
+  avoided_operations: PlanOperation[];
+  preservation_targets: string[];
+  warnings?: string[];
+};
+
+export type QualityMetricsSnapshot = {
+  brightness: number;
+  contrast_separation: number;
+  noise_sigma: number;
+  edge_sharpness: number;
+  clipped_white_pct: number;
+};
+
+export type QualityValidation = {
+  passed: boolean;
+  verdict: string;
+  reason: string;
+  ssim?: number;
+  psnr?: number;
+  metrics_before?: QualityMetricsSnapshot;
+  metrics_after?: QualityMetricsSnapshot;
+  failures?: string[];
+};
+
+export type AnalyzeQualityResult = {
+  id: string;
+  success: boolean;
+  file_kind: string;
+  pdf_kind?: string;
+  filename: string;
+  file_size: number;
+  sha256: string;
+  total_pages?: number;
+  quality_summary: string;
+  analysis: QualityAnalysis;
+  plan: ProcessingPlan;
+  pages?: {
+    page_number: number;
+    filename?: string;
+    kind: string;
+    overall_condition: string;
+    issues: QualityIssue[];
+    is_noop: boolean;
+    selected_operations: string[];
+  }[];
+};
+
+export type RestoreEnhanceResult = {
   id: string;
   filename: string;
   success: boolean;
@@ -155,35 +235,24 @@ export type EnhanceResult = {
   file_kind?: string;
   pdf_kind?: string;
   mode: string;
-  enhanced_text: string;
-  original_text: string;
-  improvements: string[];
-  quality_assessment?: string;
+  input_file?: {
+    filename: string;
+    type: string;
+    size_bytes: number;
+    sha256: string;
+  };
+  output_file?: OutputFileInfo;
   original_preview_url?: string | null;
   preview_url?: string | null;
   download_url?: string | null;
-  output_file?: OutputFileInfo;
-  pages?: ProcessedPageResult[];
-  processed_pages?: number;
-  failed_pages?: number;
-  total_pages?: number;
-  duration_ms?: number;
-};
-
-export type RestoreResult = {
-  id: string;
-  filename: string;
-  success: boolean;
-  job_id?: string;
-  status?: string;
-  file_kind?: string;
   restored_path?: string;
-  download_url?: string | null;
-  preview_url?: string | null;
-  original_preview_url?: string | null;
-  output_file?: OutputFileInfo;
+  original_text?: string;
+  enhanced_text: string;
   extracted_text: string;
   quality_assessment: string;
+  analysis?: QualityAnalysis;
+  plan?: ProcessingPlan;
+  validation?: QualityValidation;
   improvements: string[];
   pages?: ProcessedPageResult[];
   processed_pages?: number;
@@ -193,20 +262,56 @@ export type RestoreResult = {
   disclaimer?: string;
 };
 
+export type OutputFileInfo = {
+  filename: string;
+  download_url: string;
+  preview_url?: string | null;
+  sha256?: string;
+};
+
+export type EnhanceResult = RestoreEnhanceResult;
+export type RestoreResult = RestoreEnhanceResult;
+
 export type AuthenticityFinding = {
   category: string;
   severity: string;
+  page?: number | null;
   description: string;
   details: string;
+  possible_explanation?: string;
   recommendation?: string;
 };
 
 export type AuthenticityCheck = {
   name: string;
   status: string;
+  inspected?: string;
   result: string;
   explanation: string;
   evidence?: string | null;
+  limitation?: string;
+};
+
+export type PdfSignatureInfo = {
+  field_name: string;
+  signed: boolean;
+  signer_name?: string;
+  subfilter?: string;
+  reason?: string | null;
+  signing_time?: string | null;
+  covers_full_document?: boolean;
+  coverage_note?: string;
+  certificate_status?: string;
+  certificates?: {
+    subject: string;
+    issuer: string;
+    serial_number: string;
+    valid_from: string;
+    valid_until: string;
+    expired_now: boolean;
+    self_signed: boolean;
+  }[];
+  note?: string;
 };
 
 export type AuthenticityDocumentInfo = {
@@ -228,6 +333,13 @@ export type AuthenticityResult = {
   overall_risk_level: string;
   confidence: string;
   document_info?: AuthenticityDocumentInfo;
+  signature_verification?: {
+    has_digital_signature: boolean;
+    signatures: PdfSignatureInfo[];
+    summary: string;
+  } | null;
+  ela_heatmap_url?: string | null;
+  forensic_metrics?: Record<string, unknown>;
   checks?: AuthenticityCheck[];
   findings: AuthenticityFinding[];
   recommendations: string[];
@@ -235,17 +347,38 @@ export type AuthenticityResult = {
   limitations?: string[];
   metadata_analysis?: Record<string, unknown>;
   structural_analysis?: Record<string, unknown>;
+  report_download_url?: string | null;
   disclaimer: string;
   duration_ms?: number;
+};
+
+export type InlineDiffToken = {
+  op: "equal" | "delete" | "insert";
+  text: string;
 };
 
 export type CompareChange = {
   type: string;
   category: string;
+  significance?: string;
+  page_a?: number;
+  page_b?: number;
   description: string;
   location?: string;
   original?: string;
   modified?: string;
+  inline_diff?: InlineDiffToken[];
+};
+
+export type TableChange = {
+  table_index: number;
+  page_a?: number | null;
+  page_b?: number | null;
+  row: number;
+  col: number;
+  original: string;
+  modified: string;
+  type: string;
 };
 
 export type CompareResult = {
@@ -260,6 +393,7 @@ export type CompareResult = {
   similarity_score: number;
   similarity_percentage?: number;
   changes: CompareChange[];
+  table_changes?: TableChange[];
   semantic_analysis: string;
   statistics: Record<string, unknown>;
   doc1_preview?: string;

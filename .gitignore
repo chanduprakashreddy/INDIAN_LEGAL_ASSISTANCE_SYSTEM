@@ -11,6 +11,9 @@ build
 venv
 .venv
 storage/logs/*.log
+storage/uploads/
+storage/enhanced/
+storage/generated/
 *.db
 backend/chat.db
 backend/storage/

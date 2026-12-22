@@ -34,6 +34,12 @@ from document_image_processing import (
     load_image,
     save_image,
 )
+from document_quality_engine import (
+    QualitySettings,
+    analyze_document_image,
+    create_processing_plan,
+    run_intelligent_quality_pipeline,
+)
 
 MAX_FILE_SIZE_BYTES = 50 * 1024 * 1024  # 50 MB
 
@@ -257,29 +263,223 @@ def _file_url(job_id: str, filename: str) -> str:
     return f"/api/document-intelligence/files/{job_id}/{filename}"
 
 
+def inspect_document_quality(
+    file_path: str | Path,
+    mime_type: str = "",
+    original_filename: str | None = None,
+    settings: Optional[QualitySettings] = None,
+) -> dict[str, Any]:
+    """Stage 2 Intelligent Analysis: diagnose document condition and propose a plan
+    WITHOUT modifying the file."""
+    validation = validate_uploaded_file(file_path, mime_type)
+    category = validation["category"]
+    orig_name = original_filename or Path(file_path).name
+
+    if category == "image":
+        img = load_image(file_path)
+        analysis = analyze_document_image(img)
+        plan = create_processing_plan(analysis, settings)
+        return {
+            "success": True,
+            "file_kind": "image",
+            "filename": orig_name,
+            "file_size": validation["size_bytes"],
+            "sha256": validation["sha256"],
+            "quality_summary": format_quality_summary(analysis),
+            "analysis": analysis,
+            "plan": plan,
+            "pages": [{
+                "page_number": 1,
+                "kind": "image",
+                "overall_condition": analysis["overall_condition"],
+                "issues": analysis["issues"],
+                "is_noop": plan["is_noop"],
+                "selected_operations": [s["operation"] for s in plan["selected_operations"]],
+            }],
+        }
+
+    if category == "pdf":
+        pdf_info = inspect_pdf_content(file_path)
+        doc = fitz.open(str(file_path))
+        sample_count = min(len(doc), 10)
+        pages_diag: list[dict[str, Any]] = []
+        primary_analysis = None
+        primary_plan = None
+
+        for i in range(sample_count):
+            pm = pdf_info["pages"][i]
+            if pm["kind"] == "digital":
+                pages_diag.append({
+                    "page_number": i + 1,
+                    "kind": "digital",
+                    "overall_condition": "already_clear",
+                    "issues": [],
+                    "is_noop": True,
+                    "selected_operations": ["Preserve digital text & vector graphics intact"],
+                })
+            else:
+                pix = doc[i].get_pixmap(matrix=fitz.Matrix(150 / 72.0, 150 / 72.0))
+                img = bytes_to_image(pix.tobytes("png"))
+                an = analyze_document_image(img)
+                pl = create_processing_plan(an, settings)
+                if primary_analysis is None:
+                    primary_analysis = an
+                    primary_plan = pl
+                pages_diag.append({
+                    "page_number": i + 1,
+                    "kind": "scanned",
+                    "overall_condition": an["overall_condition"],
+                    "issues": an["issues"],
+                    "is_noop": pl["is_noop"],
+                    "selected_operations": [s["operation"] for s in pl["selected_operations"]],
+                })
+        doc.close()
+
+        if primary_analysis is None:
+            primary_analysis = {
+                "overall_condition": "already_clear",
+                "issues": [],
+                "detected_elements": ["searchable digital text", "vector layout"],
+                "color_space": "Vector/PDF",
+                "resolution": "high",
+            }
+            primary_plan = {
+                "preset": (settings.preset if settings else "auto"),
+                "is_noop": True,
+                "summary": "Digitally generated PDF; all text and vectors are crisp and will be preserved intact.",
+                "selected_operations": [],
+                "avoided_operations": [{"operation": "Page rasterization", "reason": "All pages contain crisp digital text."}],
+                "preservation_targets": ["Searchable digital text", "Fonts and vector lines", "Page dimensions and order"],
+                "warnings": [],
+            }
+
+        return {
+            "success": True,
+            "file_kind": "pdf",
+            "pdf_kind": pdf_info["pdf_kind"],
+            "filename": orig_name,
+            "file_size": validation["size_bytes"],
+            "sha256": validation["sha256"],
+            "total_pages": pdf_info["total_pages"],
+            "quality_summary": (
+                f"PDF ({pdf_info['pdf_kind'].replace('_', ' ')}) · "
+                f"{pdf_info['total_pages']} page(s) ({pdf_info['digital_pages']} digital, {pdf_info['scanned_pages']} scanned)"
+            ),
+            "analysis": primary_analysis,
+            "plan": primary_plan,
+            "pages": pages_diag,
+        }
+
+    if category == "docx":
+        docx_info = inspect_docx_content(file_path)
+        pages_diag = []
+        primary_analysis = None
+        primary_plan = None
+        supported_exts = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp"}
+
+        with zipfile.ZipFile(file_path, "r") as zf:
+            idx = 0
+            for name in docx_info["media_files"]:
+                ext = Path(name).suffix.lower()
+                if ext not in supported_exts:
+                    continue
+                idx += 1
+                try:
+                    img = bytes_to_image(zf.read(name))
+                    an = analyze_document_image(img)
+                    pl = create_processing_plan(an, settings)
+                    if primary_analysis is None:
+                        primary_analysis = an
+                        primary_plan = pl
+                    pages_diag.append({
+                        "page_number": idx,
+                        "filename": Path(name).name,
+                        "kind": "embedded_image",
+                        "overall_condition": an["overall_condition"],
+                        "issues": an["issues"],
+                        "is_noop": pl["is_noop"],
+                        "selected_operations": [s["operation"] for s in pl["selected_operations"]],
+                    })
+                except Exception:
+                    continue
+
+        if primary_analysis is None:
+            primary_analysis = {
+                "overall_condition": "already_clear",
+                "issues": [],
+                "detected_elements": ["Word paragraphs", "tables / formatting"] if docx_info["table_count"] else ["Word paragraphs"],
+                "color_space": "Digital OOXML",
+                "resolution": "high",
+            }
+            primary_plan = {
+                "preset": (settings.preset if settings else "auto"),
+                "is_noop": True,
+                "summary": "Digital DOCX with no embedded scanned images; document text and formatting are already clean.",
+                "selected_operations": [],
+                "avoided_operations": [{"operation": "Image rasterization", "reason": "DOCX contains digital text only (no embedded images)."}],
+                "preservation_targets": ["Paragraphs, tables, headers, footers, styles"],
+                "warnings": [],
+            }
+
+        return {
+            "success": True,
+            "file_kind": "docx",
+            "filename": orig_name,
+            "file_size": validation["size_bytes"],
+            "sha256": validation["sha256"],
+            "quality_summary": (
+                f"DOCX · {docx_info['paragraph_count']} paragraph(s), "
+                f"{docx_info['table_count']} table(s), {docx_info['media_count']} embedded image(s)"
+            ),
+            "analysis": primary_analysis,
+            "plan": primary_plan,
+            "pages": pages_diag,
+        }
+
+    return {
+        "success": True,
+        "file_kind": category,
+        "filename": orig_name,
+        "file_size": validation["size_bytes"],
+        "sha256": validation["sha256"],
+        "quality_summary": f"Text document ({validation['size_bytes']} bytes)",
+        "analysis": {"overall_condition": "already_clear", "issues": [], "detected_elements": ["plain text"]},
+        "plan": {
+            "preset": (settings.preset if settings else "auto"),
+            "is_noop": False,
+            "summary": "Text file ready for editorial/legal enhancement.",
+            "selected_operations": [{"key": "text_enhance", "operation": "Text quality refinement", "reason": "Plain text document"}],
+            "avoided_operations": [{"operation": "Image processing", "reason": "Input is plain text."}],
+            "preservation_targets": ["Facts, names, dates, amounts"],
+            "warnings": [],
+        },
+        "pages": [],
+    }
+
+
 def process_image_file(
     file_path: str | Path,
-    operation: str,  # "enhance" | "restore"
+    operation: str,  # "restore_enhance" | "enhance" | "restore"
     job_id: str,
     result_dir: Path,
     original_filename: str,
+    settings: Optional[QualitySettings] = None,
 ) -> dict[str, Any]:
-    """Process a single image through enhancement or restoration."""
+    """Process a single image through the intelligent Analyze -> Plan -> Process -> Validate pipeline."""
     img = load_image(file_path)
-    quality = assess_image_quality(img)
 
-    # Save a normalized PNG preview of the original image
     orig_preview_name = "original_preview.png"
     save_image(img, result_dir / orig_preview_name)
 
-    if operation == "restore":
-        processed_img, ops = auto_restore(img)
-        out_name = f"restored_{Path(original_filename).stem}.png"
-    else:
-        processed_img, ops = auto_enhance(img)
-        out_name = f"enhanced_{Path(original_filename).stem}.png"
+    pipe_res = run_intelligent_quality_pipeline(img, settings)
+    processed_img = pipe_res["image"]
+    analysis = pipe_res["analysis"]
+    plan = pipe_res["plan"]
+    ops = pipe_res["operations_executed"]
+    val = pipe_res["validation"]
 
-    # Sanitize output filename
+    prefix = "restored" if operation == "restore" else ("enhanced" if operation == "enhance" else "improved")
+    out_name = f"{prefix}_{Path(original_filename).stem}.png"
     out_name = "".join(c if c.isalnum() or c in "._-" else "_" for c in out_name)
     out_path = result_dir / out_name
     save_image(processed_img, out_path)
@@ -287,8 +487,11 @@ def process_image_file(
 
     return {
         "file_kind": "image",
-        "quality": quality,
-        "quality_summary": format_quality_summary(quality),
+        "quality": analysis,
+        "quality_summary": format_quality_summary(analysis),
+        "analysis": analysis,
+        "plan": plan,
+        "validation": val,
         "operations_performed": ops,
         "output_path": str(out_path),
         "output_filename": out_name,
@@ -300,6 +503,7 @@ def process_image_file(
             "page_number": 1,
             "kind": "image",
             "status": "completed",
+            "verdict": val["verdict"],
             "operations_performed": ops,
             "original_preview_url": _file_url(job_id, orig_preview_name),
             "processed_preview_url": _file_url(job_id, out_name),
@@ -313,14 +517,15 @@ def process_image_file(
 
 def process_pdf_file(
     file_path: str | Path,
-    operation: str,  # "enhance" | "restore"
+    operation: str,
     job_id: str,
     result_dir: Path,
     original_filename: str,
     max_pages: int = 30,
+    settings: Optional[QualitySettings] = None,
 ) -> dict[str, Any]:
-    """Process a PDF (digital, scanned, or mixed) while preserving page order,
-    dimensions, orientation, and digital text where applicable."""
+    """Process a PDF (digital, scanned, or mixed) page-by-page using the intelligent
+    quality pipeline while preserving digital text pages and dimensions intact."""
     pdf_info = inspect_pdf_content(file_path)
     src_doc = fitz.open(str(file_path))
     out_doc = fitz.open()
@@ -332,6 +537,9 @@ def process_pdf_file(
     all_ops: list[str] = []
     processed_pages = 0
     failed_pages = 0
+    primary_analysis = None
+    primary_plan = None
+    primary_validation = None
 
     for page_idx in range(process_count):
         page_num = page_idx + 1
@@ -342,32 +550,35 @@ def process_pdf_file(
 
         try:
             src_page = src_doc[page_idx]
-            rect = src_page.rect  # Preserve original page width & height
+            rect = src_page.rect
 
-            # Render original page preview (150 DPI for fast crisp UI preview)
             orig_pix = src_page.get_pixmap(matrix=fitz.Matrix(150 / 72.0, 150 / 72.0))
             orig_img = bytes_to_image(orig_pix.tobytes("png"))
             save_image(orig_img, result_dir / orig_preview_name)
 
-            # Decide whether to raster-process this page or preserve vector text
-            should_process_image = is_scanned or (operation == "restore" and pdf_info["pdf_kind"] != "digital_text")
-
-            if should_process_image:
-                # Render at 200 DPI for high-quality image processing
+            if is_scanned:
                 hi_pix = src_page.get_pixmap(matrix=fitz.Matrix(200 / 72.0, 200 / 72.0))
                 hi_img = bytes_to_image(hi_pix.tobytes("png"))
 
-                if operation == "restore":
-                    proc_img, ops = auto_restore(hi_img)
+                pipe_res = run_intelligent_quality_pipeline(hi_img, settings)
+                proc_img = pipe_res["image"]
+                ops = pipe_res["operations_executed"]
+                val = pipe_res["validation"]
+
+                if primary_analysis is None:
+                    primary_analysis = pipe_res["analysis"]
+                    primary_plan = pipe_res["plan"]
+                    primary_validation = val
+
+                # If no-op or rejected rollback, preserve the exact original PDF page cleanly!
+                if val["verdict"] in ("preserved_no_op", "rejected_kept_original"):
+                    out_doc.insert_pdf(src_doc, from_page=page_idx, to_page=page_idx)
+                    shutil.copyfile(result_dir / orig_preview_name, result_dir / proc_preview_name)
                 else:
-                    proc_img, ops = auto_enhance(hi_img)
-
-                save_image(proc_img, result_dir / proc_preview_name)
-                proc_bytes = image_to_bytes(proc_img, ".png")
-
-                # Reconstruct PDF page with exact original dimensions
-                new_page = out_doc.new_page(width=rect.width, height=rect.height)
-                new_page.insert_image(rect, stream=proc_bytes)
+                    save_image(proc_img, result_dir / proc_preview_name)
+                    proc_bytes = image_to_bytes(proc_img, ".png")
+                    new_page = out_doc.new_page(width=rect.width, height=rect.height)
+                    new_page.insert_image(rect, stream=proc_bytes)
 
                 for op in ops:
                     if op not in all_ops:
@@ -377,6 +588,7 @@ def process_pdf_file(
                     "page_number": page_num,
                     "kind": "scanned",
                     "status": "completed",
+                    "verdict": val["verdict"],
                     "operations_performed": ops,
                     "original_preview_url": _file_url(job_id, orig_preview_name),
                     "processed_preview_url": _file_url(job_id, proc_preview_name),
@@ -384,9 +596,7 @@ def process_pdf_file(
                 })
                 processed_pages += 1
             else:
-                # Preserve digital text, fonts, and vector graphics intact
                 out_doc.insert_pdf(src_doc, from_page=page_idx, to_page=page_idx)
-                # Copy original preview as processed preview (unchanged vector page)
                 shutil.copyfile(result_dir / orig_preview_name, result_dir / proc_preview_name)
                 op_msg = "Preserved digital text & vector structure"
                 if op_msg not in all_ops:
@@ -396,6 +606,7 @@ def process_pdf_file(
                     "page_number": page_num,
                     "kind": "digital",
                     "status": "completed",
+                    "verdict": "preserved_no_op",
                     "operations_performed": [op_msg],
                     "original_preview_url": _file_url(job_id, orig_preview_name),
                     "processed_preview_url": _file_url(job_id, proc_preview_name),
@@ -405,7 +616,6 @@ def process_pdf_file(
 
         except Exception as exc:
             failed_pages += 1
-            # Never silently skip: preserve original page in output if possible and record failure
             try:
                 out_doc.insert_pdf(src_doc, from_page=page_idx, to_page=page_idx)
             except Exception:
@@ -414,6 +624,7 @@ def process_pdf_file(
                 "page_number": page_num,
                 "kind": page_meta["kind"],
                 "status": "failed",
+                "verdict": "failed",
                 "operations_performed": [],
                 "original_preview_url": _file_url(job_id, orig_preview_name)
                 if (result_dir / orig_preview_name).exists() else None,
@@ -423,7 +634,7 @@ def process_pdf_file(
 
     src_doc.close()
 
-    prefix = "restored" if operation == "restore" else "enhanced"
+    prefix = "restored" if operation == "restore" else ("enhanced" if operation == "enhance" else "improved")
     out_name = f"{prefix}_{Path(original_filename).stem}.pdf"
     out_name = "".join(c if c.isalnum() or c in "._-" else "_" for c in out_name)
     out_path = result_dir / out_name
@@ -432,6 +643,32 @@ def process_pdf_file(
 
     if not out_path.exists() or out_path.stat().st_size == 0:
         raise RuntimeError("Reconstructed PDF could not be saved.")
+
+    if primary_analysis is None:
+        primary_analysis = {
+            "overall_condition": "already_clear",
+            "issues": [],
+            "detected_elements": ["searchable digital text", "vector graphics"],
+            "color_space": "Vector PDF",
+            "resolution": "high",
+        }
+        primary_plan = {
+            "preset": (settings.preset if settings else "auto"),
+            "is_noop": True,
+            "summary": "All PDF pages are digital text; preserved searchable text and vector layout without rasterization.",
+            "selected_operations": [],
+            "avoided_operations": [{"operation": "Page rasterization", "reason": "Pages contain crisp digital text."}],
+            "preservation_targets": ["Searchable text, fonts, page geometry"],
+            "warnings": [],
+        }
+        primary_validation = {
+            "passed": True,
+            "verdict": "preserved_no_op",
+            "reason": "Digital PDF structure preserved 100% intact.",
+            "ssim": 1.0,
+            "psnr": 99.0,
+            "failures": [],
+        }
 
     out_sha256 = compute_sha256(out_path)
     first_orig = page_results[0]["original_preview_url"] if page_results else None
@@ -444,6 +681,9 @@ def process_pdf_file(
             f"PDF ({pdf_info['pdf_kind'].replace('_', ' ')}) · "
             f"{total_in_doc} page(s) · {pdf_info['digital_pages']} digital, {pdf_info['scanned_pages']} scanned"
         ),
+        "analysis": primary_analysis,
+        "plan": primary_plan,
+        "validation": primary_validation,
         "operations_performed": all_ops,
         "output_path": str(out_path),
         "output_filename": out_name,
@@ -461,15 +701,16 @@ def process_pdf_file(
 
 def process_docx_file(
     file_path: str | Path,
-    operation: str,  # "enhance" | "restore"
+    operation: str,
     job_id: str,
     result_dir: Path,
     original_filename: str,
+    settings: Optional[QualitySettings] = None,
 ) -> dict[str, Any]:
-    """Process embedded images in a DOCX while preserving all OOXML text,
-    tables, headers, footers, styles, and relationships intact."""
+    """Analyze & process embedded images in a DOCX individually while preserving
+    all OOXML text, tables, headers, footers, styles, and relationships intact."""
     docx_info = inspect_docx_content(file_path)
-    prefix = "restored" if operation == "restore" else "enhanced"
+    prefix = "restored" if operation == "restore" else ("enhanced" if operation == "enhance" else "improved")
     out_name = f"{prefix}_{Path(original_filename).stem}.docx"
     out_name = "".join(c if c.isalnum() or c in "._-" else "_" for c in out_name)
     out_path = result_dir / out_name
@@ -478,6 +719,9 @@ def process_docx_file(
     all_ops: list[str] = []
     processed_images = 0
     failed_images = 0
+    primary_analysis = None
+    primary_plan = None
+    primary_validation = None
 
     supported_media_exts = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp"}
 
@@ -494,23 +738,31 @@ def process_docx_file(
                         proc_thumb = f"proc_media_{processed_images + failed_images + 1}.png"
                         save_image(img, result_dir / orig_thumb)
 
-                        if operation == "restore":
-                            proc_img, ops = auto_restore(img)
+                        pipe_res = run_intelligent_quality_pipeline(img, settings)
+                        proc_img = pipe_res["image"]
+                        ops = pipe_res["operations_executed"]
+                        val = pipe_res["validation"]
+
+                        if primary_analysis is None:
+                            primary_analysis = pipe_res["analysis"]
+                            primary_plan = pipe_res["plan"]
+                            primary_validation = val
+
+                        if val["verdict"] in ("preserved_no_op", "rejected_kept_original"):
+                            # Keep exact original image bytes untouched inside DOCX!
+                            shutil.copyfile(result_dir / orig_thumb, result_dir / proc_thumb)
+                            zout.writestr(item, raw_data)
                         else:
-                            proc_img, ops = auto_enhance(img)
+                            save_image(proc_img, result_dir / proc_thumb)
+                            enc_ext = ".jpg" if ext in (".jpg", ".jpeg") else ext
+                            try:
+                                new_bytes = image_to_bytes(proc_img, enc_ext)
+                            except Exception:
+                                buf = io.BytesIO()
+                                Image.fromarray(proc_img[:, :, ::-1]).save(buf, format="PNG")
+                                new_bytes = buf.getvalue()
+                            zout.writestr(item, new_bytes)
 
-                        save_image(proc_img, result_dir / proc_thumb)
-
-                        # Re-encode in the original media extension so OOXML relationships remain valid
-                        enc_ext = ".jpg" if ext in (".jpg", ".jpeg") else ext
-                        try:
-                            new_bytes = image_to_bytes(proc_img, enc_ext)
-                        except Exception:
-                            buf = io.BytesIO()
-                            Image.fromarray(proc_img[:, :, ::-1]).save(buf, format="PNG")
-                            new_bytes = buf.getvalue()
-
-                        zout.writestr(item, new_bytes)
                         for op in ops:
                             if op not in all_ops:
                                 all_ops.append(op)
@@ -519,6 +771,7 @@ def process_docx_file(
                             "filename": media_name,
                             "kind": "embedded_image",
                             "status": "completed",
+                            "verdict": val["verdict"],
                             "operations_performed": ops,
                             "original_preview_url": _file_url(job_id, orig_thumb),
                             "processed_preview_url": _file_url(job_id, proc_thumb),
@@ -533,24 +786,43 @@ def process_docx_file(
                             "filename": media_name,
                             "kind": "embedded_image",
                             "status": "failed",
+                            "verdict": "failed",
                             "operations_performed": [],
                             "original_preview_url": None,
                             "processed_preview_url": None,
                             "error": str(exc),
                         })
-            # Copy unchanged entry
             zout.writestr(item, raw_data)
 
     if not out_path.exists() or out_path.stat().st_size == 0:
         raise RuntimeError("Reconstructed DOCX could not be saved.")
 
     if docx_info["media_count"] == 0:
-        note = (
-            "No embedded scanned images found in this DOCX; digital text and structure preserved unchanged."
-            if operation == "restore"
-            else "DOCX contains digital text only (no embedded scanned images)."
-        )
-        all_ops.append(note)
+        all_ops.append("No embedded scanned images found; DOCX digital text, tables, headers, and footers preserved unchanged.")
+        primary_analysis = {
+            "overall_condition": "already_clear",
+            "issues": [],
+            "detected_elements": ["Word digital text", "OOXML structure"],
+            "color_space": "Digital OOXML",
+            "resolution": "high",
+        }
+        primary_plan = {
+            "preset": (settings.preset if settings else "auto"),
+            "is_noop": True,
+            "summary": "DOCX contains digital text only (no embedded images requiring restoration/enhancement).",
+            "selected_operations": [],
+            "avoided_operations": [{"operation": "Document rasterization", "reason": "DOCX text is crisp digital OOXML content."}],
+            "preservation_targets": ["Paragraphs, tables, headers, footers, formatting"],
+            "warnings": [],
+        }
+        primary_validation = {
+            "passed": True,
+            "verdict": "preserved_no_op",
+            "reason": "Digital DOCX preserved unchanged.",
+            "ssim": 1.0,
+            "psnr": 99.0,
+            "failures": [],
+        }
 
     out_sha256 = compute_sha256(out_path)
     first_orig = image_results[0]["original_preview_url"] if image_results else None
@@ -563,6 +835,9 @@ def process_docx_file(
             f"DOCX · {docx_info['paragraph_count']} paragraph(s), "
             f"{docx_info['table_count']} table(s), {docx_info['media_count']} embedded image(s)"
         ),
+        "analysis": primary_analysis,
+        "plan": primary_plan,
+        "validation": primary_validation,
         "operations_performed": all_ops,
         "output_path": str(out_path),
         "output_filename": out_name,

@@ -104,11 +104,14 @@ def test_routes():
     expected = [
         "/api/document-intelligence/enhance",
         "/api/document-intelligence/restore",
+        "/api/document-intelligence/analyze-quality",
+        "/api/document-intelligence/restore-enhance",
         "/api/document-intelligence/authenticity",
         "/api/document-intelligence/compare",
         "/api/document-intelligence/summarize",
         "/api/document-intelligence/qa",
-        "/api/document-intelligence/enhanced/{filename}",
+        "/api/document-intelligence/files/{job_id}/{filename}",
+        "/api/document-intelligence/enhanced/{file_path:path}",
     ]
     all_ok = True
     for ep in expected:

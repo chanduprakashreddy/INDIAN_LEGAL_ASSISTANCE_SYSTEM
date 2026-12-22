@@ -62,16 +62,26 @@ from models import (
     DocumentAnalyzeRequest,
     DocumentGenerateRequest,
     ExportDocumentRequest,
+    DocumentAnalyzeQualityRequest,
+    DocumentRestoreEnhanceRequest,
     DocumentEnhanceRequest,
     DocumentRestoreRequest,
     DocumentAuthenticityRequest,
     DocumentCompareRequest,
     DocumentSummarizeRequest,
     DocumentQARequest,
+    DocumentFollowupRequest,
 )
 from prompts import document_generate_prompt, legal_system_prompt
 from retrieval import retrieve_context
-from document_enhancement import enhance_document, restore_document_image
+from document_analyzer import analyze_document_deep
+from document_shared import answer_grounded_followup
+from document_enhancement import (
+    analyze_document_for_quality,
+    enhance_document,
+    restore_and_enhance_document,
+    restore_document_image,
+)
 from document_authenticity import assess_authenticity
 from document_comparison import compare_documents
 from document_intelligence import (
@@ -325,10 +335,10 @@ async def upload_file(
 
     # Read and validate size
     content = await file.read()
-    if len(content) > 20 * 1024 * 1024:
+    if len(content) > 50 * 1024 * 1024:
         return JSONResponse(
             status_code=400,
-            content={"error": "File is too large. Maximum size is 20 MB."},
+            content={"error": "File is too large. Maximum size is 50 MB."},
         )
 
     # Generate unique filename and save
@@ -364,15 +374,18 @@ async def upload_file(
 
 @app.post("/api/analyze-document")
 async def analyze_document_endpoint(req: DocumentAnalyzeRequest):
-    """Analyze an uploaded document using Gemini multimodal AI."""
+    """Perform deep, multi-format intelligent document analysis."""
     doc = get_document(req.documentId)
     if not doc:
         return JSONResponse(status_code=404, content={"error": "Document not found"})
 
     try:
-        print(f"[analyze] Analyzing document: {doc['filename']}")
-        analysis = await analyze_document_with_file(
-            doc["storedPath"], doc["mimeType"], req.language
+        print(f"[analyze] Deep-analyzing document: {doc['filename']}")
+        analysis = await analyze_document_deep(
+            doc["storedPath"],
+            doc["mimeType"],
+            req.language,
+            original_filename=doc["filename"],
         )
 
         # Save the analysis
@@ -386,6 +399,8 @@ async def analyze_document_endpoint(req: DocumentAnalyzeRequest):
             "analysis": analysis,
         }
 
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"error": str(e)})
     except Exception as e:
         print(f"[analyze] ERROR: {e}")
         traceback.print_exc()
@@ -733,6 +748,64 @@ async def export_docx(req: ExportDocumentRequest):
 # ── Document Intelligence endpoints ──────────────────────────────
 
 
+@app.post("/api/document-intelligence/analyze-quality")
+async def analyze_quality_endpoint(req: DocumentAnalyzeQualityRequest):
+    """Stage 2: Diagnose document quality issues and recommend an adaptive processing plan."""
+    doc = get_document(req.documentId)
+    if not doc:
+        return JSONResponse(status_code=404, content={"error": "Document not found"})
+
+    try:
+        settings_dict = req.settings.model_dump() if req.settings else None
+        result = await analyze_document_for_quality(
+            doc["storedPath"],
+            doc["mimeType"],
+            original_filename=doc["filename"],
+            settings_dict=settings_dict,
+        )
+        return {"id": req.documentId, **result}
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"error": str(e)})
+    except Exception as e:
+        print(f"[analyze-quality] ERROR: {e}")
+        traceback.print_exc()
+        return JSONResponse(
+            status_code=500,
+            content={"error": str(e) or "Document quality analysis failed."},
+        )
+
+
+@app.post("/api/document-intelligence/restore-enhance")
+async def restore_enhance_endpoint(req: DocumentRestoreEnhanceRequest):
+    """Unified Restore & Enhance endpoint: Analyze -> Plan -> Execute -> Validate."""
+    doc = get_document(req.documentId)
+    if not doc:
+        return JSONResponse(status_code=404, content={"error": "Document not found"})
+
+    try:
+        print(f"[restore-enhance] Processing document: {doc['filename']}")
+        settings_dict = req.settings.model_dump() if req.settings else None
+        result = await restore_and_enhance_document(
+            doc["storedPath"],
+            doc["mimeType"],
+            language=req.language,
+            original_filename=doc["filename"],
+            settings_dict=settings_dict,
+            text_mode=req.text_mode,
+        )
+        print(f"[restore-enhance] Complete for: {doc['filename']}")
+        return {"id": req.documentId, "filename": doc["filename"], **result}
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"error": str(e)})
+    except Exception as e:
+        print(f"[restore-enhance] ERROR: {e}")
+        traceback.print_exc()
+        return JSONResponse(
+            status_code=500,
+            content={"error": str(e) or "Document processing failed."},
+        )
+
+
 @app.post("/api/document-intelligence/enhance")
 async def enhance_document_endpoint(req: DocumentEnhanceRequest):
     """Enhance an Image, PDF, DOCX, or text document."""
@@ -909,6 +982,22 @@ async def document_qa_endpoint(req: DocumentQARequest):
         return JSONResponse(
             status_code=500,
             content={"error": str(e) or "Could not answer the question."},
+        )
+
+
+@app.post("/api/document-intelligence/followup")
+async def document_followup_endpoint(req: DocumentFollowupRequest):
+    """Answer interactive grounded follow-up questions across Analyze, Authenticity, or Compare."""
+    try:
+        answer = await answer_grounded_followup(
+            req.module, req.question, req.contextData, req.language
+        )
+        return {"module": req.module, "question": req.question, "answer": answer}
+    except Exception as e:
+        print(f"[followup] ERROR: {e}")
+        return JSONResponse(
+            status_code=500,
+            content={"error": str(e) or "Follow-up answer failed."},
         )
 
 

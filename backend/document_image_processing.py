@@ -441,102 +441,19 @@ def format_quality_summary(quality: dict) -> str:
 # ── Composite Enhancement & Restoration Pipelines ───────────────
 
 def auto_enhance(img: np.ndarray) -> tuple[np.ndarray, list[str]]:
-    """Automatically select and apply appropriate enhancements based on
-    the document image's actual condition.
+    """Delegate to the intelligent Analyze -> Plan -> Execute -> Validate engine."""
+    from document_quality_engine import QualitySettings, run_intelligent_quality_pipeline
 
-    Returns (enhanced_image, list_of_operations_applied).
-    """
-    bgr = _ensure_bgr(img)
-    quality = assess_image_quality(bgr)
-    operations: list[str] = []
-    result = bgr.copy()
-
-    if quality["is_low_res"]:
-        result = upscale(result, scale=2.0)
-        operations.append("Resolution enhancement (2× Lanczos upscale)")
-
-    if quality["is_skewed"]:
-        angle = quality["skew_angle"]
-        result = deskew(result, angle)
-        operations.append(f"Deskew alignment ({angle:.1f}°)")
-
-    if quality["is_noisy"] and not quality["is_binary"]:
-        result = denoise(result, strength=10)
-        operations.append("Non-local means noise reduction")
-
-    if quality["has_uneven_lighting"] or quality["is_dark"]:
-        result = correct_uneven_lighting(result)
-        operations.append("Illumination & shadow normalization")
-    elif quality["mean_brightness"] < 125:
-        result = correct_brightness(result, factor=1.25)
-        operations.append("Brightness & exposure correction")
-
-    if quality["is_low_contrast"] or quality["is_faded"]:
-        result = enhance_contrast(result, clip_limit=3.0)
-        operations.append("Adaptive contrast enhancement (CLAHE)")
-
-    if quality["is_blurry"] and not quality["is_binary"]:
-        result = sharpen(result, strength=0.85)
-        operations.append("Unsharp mask text sharpening")
-
-    if not operations:
-        result = enhance_contrast(result, clip_limit=1.5)
-        result = sharpen(result, strength=0.35)
-        operations.append("Mild contrast and sharpness tuning")
-
-    return result, operations
+    res = run_intelligent_quality_pipeline(img, QualitySettings(preset="auto"))
+    return res["image"], res["operations_executed"]
 
 
 def auto_restore(img: np.ndarray) -> tuple[np.ndarray, list[str]]:
-    """Intelligent document restoration pipeline for degraded, faded, blurred,
-    skewed, or unevenly lit legal document scans.
+    """Delegate to the intelligent Analyze -> Plan -> Execute -> Validate engine."""
+    from document_quality_engine import QualitySettings, run_intelligent_quality_pipeline
 
-    Preserves original content without fabricating missing text.
-    Returns (restored_image, list_of_operations_applied).
-    """
-    bgr = _ensure_bgr(img)
-    quality = assess_image_quality(bgr)
-    operations: list[str] = []
-    result = bgr.copy()
-
-    if quality["is_low_res"] or max(quality["width"], quality["height"]) < 1400:
-        scale = 2.0 if quality["is_low_res"] else 1.5
-        result = upscale(result, scale=scale)
-        operations.append(f"Resolution recovery ({scale:.1f}× upscale)")
-
-    if abs(quality["skew_angle"]) > 0.5:
-        result = deskew(result, quality["skew_angle"])
-        operations.append(f"Geometric deskewing ({quality['skew_angle']:.1f}°)")
-
-    if quality["is_noisy"] or not quality["is_binary"]:
-        result = denoise(result, strength=9)
-        operations.append("Scanning noise reduction")
-
-    if quality["has_uneven_lighting"] or quality["is_dark"] or quality["is_faded"]:
-        result = remove_background_noise(result)
-        operations.append("Background normalization & shadow removal")
-    else:
-        result = correct_uneven_lighting(result)
-        operations.append("Illumination balancing")
-
-    result = enhance_contrast(result, clip_limit=2.8)
-    operations.append("Contrast recovery (CLAHE)")
-
-    if quality["is_blurry"]:
-        result = sharpen(result, strength=1.1)
-        operations.append("Text-edge deblurring & sharpening")
-    else:
-        result = sharpen(result, strength=0.5)
-        operations.append("Text-edge sharpening")
-
-    if (quality["is_grayscale"] or quality["is_faded"]) and (
-        quality["is_low_contrast"] or quality["has_uneven_lighting"]
-    ):
-        result = adaptive_threshold(result, block_size=21, c=10)
-        result = remove_minor_speckles(result)
-        operations.append("Adaptive text binarization & speckle cleanup")
-
-    return result, operations
+    res = run_intelligent_quality_pipeline(img, QualitySettings(preset="auto"))
+    return res["image"], res["operations_executed"]
 
 
 def create_clean_scan(img: np.ndarray) -> np.ndarray:

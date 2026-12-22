@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import re
 import traceback
+from pathlib import Path
 from typing import AsyncGenerator, Optional
 
 from llm import complete_text, stream_answer
@@ -361,43 +362,57 @@ async def _generate_summaries(text: str, language: str) -> dict:
 
 async def answer_document_question(
     question: str,
-    document_text: str,
+    file_path_or_text: str,
+    mime_type: str = "",
     language: str = "en",
 ) -> str:
     """Answer a question about a specific uploaded document.
 
-    Grounds the answer in the uploaded document content.
-    May also retrieve relevant legal context via RAG.
+    Accepts either a file path + mime_type (as called by main.py) or raw text.
     """
     lang = language_label(language)
+    document_text = file_path_or_text
+    if Path(file_path_or_text).exists():
+        from document_shared import extract_rich_document_context
+        ctx = await extract_rich_document_context(
+            file_path_or_text, mime_type, render_previews=False
+        )
+        document_text = ctx.get("full_text", "")
+
+    if not document_text.strip():
+        return "No readable text could be extracted from this document to answer the question."
 
     # Optionally retrieve legal context for the question
-    retrieval = await retrieve_context(question)
     rag_context = ""
-    if retrieval.context:
-        rag_context = (
-            "\n\nAdditional legal context from the knowledge base:\n"
-            + retrieval.context
-        )
+    try:
+        retrieval = await retrieve_context(question)
+        if retrieval.context:
+            rag_context = (
+                "\n\nAdditional legal context from the knowledge base (separate from the document):\n"
+                + retrieval.context
+            )
+    except Exception:
+        pass
 
     messages = [
         {"role": "system", "content": (
-            f"You are a legal document analyst. Answer the user's question based on "
-            f"the uploaded document content below.\n\n"
-            f"RULES:\n"
-            f"1. Ground your answer in the UPLOADED DOCUMENT content\n"
-            f"2. If additional legal context is provided, you may reference it but "
-            f"clearly distinguish it from the document's own content\n"
-            f"3. If the answer cannot be found in the document, say so\n"
-            f"4. Quote relevant portions of the document\n"
-            f"5. Reference page numbers or sections when available\n"
-            f"6. Be thorough and helpful\n"
-            f"7. Respond in {lang}\n\n"
-            f"UPLOADED DOCUMENT CONTENT:\n{document_text[:10000]}"
+            "You are a legal document analyst. Answer the user's question based on "
+            "the uploaded document content below.\n\n"
+            "RULES:\n"
+            "1. Ground your answer in the UPLOADED DOCUMENT content\n"
+            "2. If additional legal context is provided, clearly distinguish it from the document's own content\n"
+            "3. If the answer cannot be found in the document, say so explicitly\n"
+            "4. Quote relevant portions and cite page numbers or sections when available\n"
+            f"5. Respond in {lang}\n\n"
+            f"UPLOADED DOCUMENT CONTENT:\n{document_text[:12000]}"
             f"{rag_context}"
         )},
         {"role": "user", "content": question},
     ]
 
-    return await complete_text(messages)
+    try:
+        return await complete_text(messages)
+    except Exception:
+        from document_shared import _deterministic_followup_answer
+        return _deterministic_followup_answer("analyze", question, {"full_text": document_text})
 

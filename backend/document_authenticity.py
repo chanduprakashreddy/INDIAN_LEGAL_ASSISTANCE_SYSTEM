@@ -1,49 +1,181 @@
-"""Document authenticity and integrity inspection service.
+"""Advanced Document Authenticity & Forensic Verification Service (Module 2).
 
-Analyses documents (PDF, DOCX, Image) through:
-  1. File integrity & format validation (SHA-256, magic bytes, extension match)
-  2. Metadata inspection (PDF properties, DOCX core properties, Image EXIF/software tags)
-  3. Structural inspection (PDF fonts/JS/signatures/EOF updates, DOCX macros/tracked changes)
-  4. Textual consistency inspection (LLM-based when text is available)
-  5. Visual inspection (Gemini multimodal on image / rendered PDF page 1, with graceful fallback)
+Performs multi-layered inspection across PDF, DOCX, and Image documents:
+  1. File integrity & format verification (SHA-256, magic bytes, extension match)
+  2. Cryptographic PDF digital signature & X.509 certificate inspection (cryptography + pypdf)
+  3. Metadata & structural inspection (PDF incremental EOFs/JS/fonts, DOCX macros/revisions, Image EXIF)
+  4. Content <-> metadata consistency cross-checks (internal dates vs file timestamps)
+  5. Local visual forensics (Error Level Analysis heatmap & local noise variance uniformity)
+  6. Optional AI textual & multimodal visual inspection (graceful unavailable state if offline)
 
-Important: This module NEVER fabricates authenticity verdicts or declares a
-document definitively "Genuine" or "Fake". It reports observed indicators,
-individual check outcomes, and verification limitations.
+NEVER fabricates authenticity scores, certificates, or definitive fake/genuine verdicts.
+Distinguishes cryptographic checks, algorithmic indicators, and limitations transparently.
 """
 
 from __future__ import annotations
 
 import base64
+import io
 import json
 import os
 import re
 import time
 import uuid
 import zipfile
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
+import cv2
 import fitz  # PyMuPDF
+import numpy as np
 from PIL import Image, ExifTags
+from pypdf import PdfReader
 
-from document_image_processing import bytes_to_image, image_to_bytes
-from document_pipeline import validate_uploaded_file
+from document_image_processing import load_image, save_image
+from document_pipeline import ENHANCED_DIR, validate_uploaded_file
+from document_shared import extract_rich_document_context
 from llm import complete_text
 
 
-# ── 1. PDF Metadata & Signature Analysis ────────────────────────
+# ── 1. Cryptographic PDF Digital Signature Verification ─────────
 
-def analyse_pdf_metadata(file_path: str) -> dict[str, Any]:
-    """Extract and analyse PDF metadata and digital signature markers."""
+def verify_pdf_signatures(file_path: str) -> dict[str, Any]:
+    """Inspect PDF /Sig fields, ByteRange coverage, and embedded PKCS#7 X.509 certificates."""
+    raw_bytes = Path(file_path).read_bytes()
+    file_len = len(raw_bytes)
+    signatures: list[dict[str, Any]] = []
+    findings: list[dict[str, Any]] = []
+
     try:
-        doc = fitz.open(file_path)
-    except Exception as e:
-        return {"error": f"Could not open PDF: {e}", "metadata": {}, "findings": [], "has_digital_signature": False}
+        reader = PdfReader(file_path)
+        fields = reader.get_fields() or {}
+        for fname, field in fields.items():
+            if field.get("/FT") != "/Sig":
+                continue
+            val = field.get("/V")
+            if not val:
+                signatures.append({
+                    "field_name": fname,
+                    "signed": False,
+                    "summary": "Empty signature placeholder field (not signed).",
+                })
+                continue
 
+            sig_obj = val.get_object() if hasattr(val, "get_object") else val
+            byte_range = [int(x) for x in sig_obj.get("/ByteRange", [])]
+            subfilter = str(sig_obj.get("/SubFilter", ""))
+            signer_name = str(sig_obj.get("/Name", "") or "")
+            reason = str(sig_obj.get("/Reason", "") or "")
+            sign_time = str(sig_obj.get("/M", "") or "")
+            contents = sig_obj.get("/Contents")
+
+            # Check ByteRange coverage
+            covers_full = False
+            coverage_note = "ByteRange unavailable"
+            if len(byte_range) == 4:
+                end_offset = byte_range[2] + byte_range[3]
+                covers_full = (byte_range[0] == 0) and (end_offset == file_len)
+                if covers_full:
+                    coverage_note = f"Covers full file (0..{file_len} bytes)"
+                else:
+                    trailing = max(0, file_len - end_offset)
+                    coverage_note = f"Covers {end_offset}/{file_len} bytes ({trailing} byte(s) appended after signature)"
+                    findings.append({
+                        "category": "signature",
+                        "severity": "medium",
+                        "page": None,
+                        "description": f"Bytes appended after digital signature '{fname}'",
+                        "details": coverage_note,
+                        "possible_explanation": "Can indicate post-signing annotations, incremental saves, or unauthorized modification.",
+                        "recommendation": "Inspect the signed revision in Adobe Acrobat or a dedicated PAdES verifier.",
+                    })
+
+            # Parse DER PKCS#7 / CMS certificates via cryptography
+            cert_infos: list[dict[str, Any]] = []
+            cert_status = "Certificate blob unreadable"
+            if contents is not None:
+                der_bytes = bytes(contents)
+                # Trim trailing zero-padding common in PDF /Contents placeholders
+                der_trimmed = der_bytes.rstrip(b"\x00")
+                try:
+                    from cryptography.hazmat.primitives.serialization import pkcs7
+                    certs = pkcs7.load_der_pkcs7_certificates(der_trimmed)
+                    now_utc = datetime.now(timezone.utc)
+                    for c in certs:
+                        expired = c.not_valid_after_utc < now_utc
+                        not_yet = c.not_valid_before_utc > now_utc
+                        self_signed = (c.issuer == c.subject)
+                        cert_infos.append({
+                            "subject": c.subject.rfc4514_string(),
+                            "issuer": c.issuer.rfc4514_string(),
+                            "serial_number": hex(c.serial_number),
+                            "valid_from": c.not_valid_before_utc.isoformat(),
+                            "valid_until": c.not_valid_after_utc.isoformat(),
+                            "expired_now": expired,
+                            "not_yet_valid": not_yet,
+                            "self_signed": self_signed,
+                        })
+                        if not signer_name:
+                            for attr in c.subject:
+                                if attr.oid._name == "commonName":
+                                    signer_name = str(attr.value)
+                                    break
+                    if cert_infos:
+                        c0 = cert_infos[0]
+                        if c0["expired_now"]:
+                            cert_status = "Signer certificate is currently expired"
+                        elif c0["self_signed"]:
+                            cert_status = "Self-signed certificate (not anchored to a trusted CA)"
+                        else:
+                            cert_status = "Embedded X.509 certificate extracted (CA chain trust requires online/OS store)"
+                except Exception as exc:
+                    cert_status = f"Could not parse PKCS#7 certificate ({type(exc).__name__})"
+
+            signatures.append({
+                "field_name": fname,
+                "signed": True,
+                "signer_name": signer_name or "Unknown",
+                "subfilter": subfilter,
+                "reason": reason or None,
+                "signing_time": sign_time or None,
+                "covers_full_document": covers_full,
+                "coverage_note": coverage_note,
+                "certificate_status": cert_status,
+                "certificates": cert_infos,
+                "cryptographic_trust_verified": False,
+                "note": "Embedded CMS certificate & ByteRange parsed; full CA trust chain / CRL / OCSP revocation requires an online PKI verifier.",
+            })
+    except Exception as exc:
+        return {
+            "has_digital_signature": False,
+            "signatures": [],
+            "findings": [],
+            "summary": f"Signature field inspection error: {exc}",
+        }
+
+    if not signatures:
+        return {
+            "has_digital_signature": False,
+            "signatures": [],
+            "findings": [],
+            "summary": "No embedded cryptographic PDF signature fields found (absence of a digital signature does NOT prove forgery).",
+        }
+
+    return {
+        "has_digital_signature": any(s.get("signed") for s in signatures),
+        "signatures": signatures,
+        "findings": findings,
+        "summary": f"Found {len(signatures)} PDF signature field(s); ByteRange coverage and X.509 certificates inspected.",
+    }
+
+
+# ── 2. PDF Metadata & Structural Analysis ───────────────────────
+
+def analyse_pdf_metadata_and_structure(file_path: str) -> dict[str, Any]:
+    doc = fitz.open(file_path)
     meta = doc.metadata or {}
-    findings: list[dict[str, str]] = []
+    findings: list[dict[str, Any]] = []
     metadata_info: dict[str, Any] = {}
 
     for key in ("title", "author", "subject", "keywords", "creator",
@@ -60,184 +192,146 @@ def analyse_pdf_metadata(file_path: str) -> dict[str, Any]:
     creation_date = meta.get("creationDate", "")
     mod_date = meta.get("modDate", "")
 
-    editing_tools = [
-        "photoshop", "gimp", "inkscape", "illustrator",
-        "paint", "canva", "foxit editor", "nitro",
-    ]
+    editing_tools = ["photoshop", "gimp", "inkscape", "illustrator", "paint", "canva", "foxit editor", "nitro"]
     for tool in editing_tools:
         if tool in creator.lower() or tool in producer.lower():
             findings.append({
                 "category": "metadata",
                 "severity": "medium",
-                "description": "Image/design editing software detected in metadata",
-                "details": f"Created or modified with '{creator or producer}', which is typically used for graphic editing.",
-                "recommendation": "Verify the document's origin with the issuing authority.",
+                "page": None,
+                "description": "Image/design editing software detected in PDF metadata",
+                "details": f"Creator/Producer reports '{creator or producer}'.",
+                "possible_explanation": "Document may have been exported or assembled in graphic/PDF editing software.",
+                "recommendation": "Verify provenance directly with the issuing authority.",
             })
 
     if creation_date and mod_date:
         c_date = _parse_pdf_date(creation_date)
         m_date = _parse_pdf_date(mod_date)
-        if c_date and m_date:
-            if m_date < c_date:
-                findings.append({
-                    "category": "metadata",
-                    "severity": "high",
-                    "description": "Modification date precedes creation date",
-                    "details": f"Creation: {c_date}, Modified: {m_date}. This indicates metadata inconsistency.",
-                    "recommendation": "Request the original document directly from the issuer.",
-                })
-            diff = abs((m_date - c_date).days)
-            if diff > 365 * 5:
-                findings.append({
-                    "category": "metadata",
-                    "severity": "low",
-                    "description": "Large gap between creation and modification dates",
-                    "details": f"Modified {diff} days after creation.",
-                    "recommendation": "Confirm the document version with the issuing party.",
-                })
+        if c_date and m_date and m_date < c_date:
+            findings.append({
+                "category": "metadata",
+                "severity": "high",
+                "page": None,
+                "description": "PDF modification date precedes creation date",
+                "details": f"Creation: {c_date}, Modified: {m_date}.",
+                "possible_explanation": "System clock error during export or manual metadata alteration.",
+                "recommendation": "Request original issued file.",
+            })
 
     if not creator and not producer:
         findings.append({
             "category": "metadata",
             "severity": "low",
+            "page": None,
             "description": "No creator or producer metadata present",
-            "details": "Standard PDF creation metadata is absent (some scanners/tools strip this automatically).",
-            "recommendation": "Verify through content and issuing authority.",
+            "details": "Creation software metadata is blank.",
+            "possible_explanation": "Many scanner utilities and privacy tools strip metadata by default.",
+            "recommendation": "Not suspicious on its own; verify content through other checks.",
         })
 
-    # Check for PDF digital signature fields (/Sig or /ByteRange)
-    has_sig = False
-    try:
-        for page in doc:
-            for w in page.widgets() or []:
-                if w.field_type == fitz.PDF_WIDGET_TYPE_SIGNATURE:
-                    has_sig = True
-                    break
-            if has_sig:
-                break
-        if not has_sig:
-            raw_bytes = Path(file_path).read_bytes()
-            if b"/Type /Sig" in raw_bytes or b"/ByteRange" in raw_bytes:
-                has_sig = True
-            eof_count = raw_bytes.count(b"%%EOF")
-            metadata_info["eof_markers"] = eof_count
-            if eof_count > 2:
-                findings.append({
-                    "category": "structural",
-                    "severity": "low",
-                    "description": f"Multiple PDF incremental updates detected ({eof_count} EOF markers)",
-                    "details": "The PDF was saved incrementally multiple times after initial creation.",
-                    "recommendation": "Review document history if strict single-pass issuance is expected.",
-                })
-    except Exception:
-        pass
-
-    metadata_info["has_digital_signature"] = has_sig
-    doc.close()
-
-    return {
-        "metadata": metadata_info,
-        "findings": findings,
-        "has_digital_signature": has_sig,
-    }
-
-
-def _parse_pdf_date(date_str: str) -> Optional[datetime]:
-    if not date_str:
-        return None
-    clean = date_str.replace("D:", "").split("+")[0].split("-")[0].split("Z")[0]
-    for fmt in ("%Y%m%d%H%M%S", "%Y%m%d%H%M", "%Y%m%d"):
-        try:
-            return datetime.strptime(clean[:len(fmt.replace("%", ""))], fmt)
-        except (ValueError, IndexError):
-            continue
-    return None
-
-
-# ── 2. PDF Structural Analysis ──────────────────────────────────
-
-def analyse_pdf_structure(file_path: str) -> dict[str, Any]:
-    """Analyse PDF structure for fonts, annotations, forms, and embedded JavaScript."""
-    try:
-        doc = fitz.open(file_path)
-    except Exception as e:
-        return {"error": str(e), "structure": {}, "findings": []}
-
-    findings: list[dict[str, str]] = []
-    structure_info: dict[str, Any] = {
-        "page_count": len(doc),
-        "has_annotations": False,
-        "has_javascript": False,
-        "font_count": 0,
-        "image_count": 0,
-        "fonts_used": [],
-    }
+    # Structure
+    raw_bytes = Path(file_path).read_bytes()
+    eof_count = raw_bytes.count(b"%%EOF")
+    metadata_info["eof_markers"] = eof_count
+    if eof_count > 2:
+        findings.append({
+            "category": "structural",
+            "severity": "low",
+            "page": None,
+            "description": f"Multiple PDF incremental revisions ({eof_count} %%EOF markers)",
+            "details": "PDF was incrementally updated after initial creation.",
+            "possible_explanation": "Normal when forms are filled, annotations added, or e-signed sequentially.",
+            "recommendation": "Compare revision history if strict single-write issuance is required.",
+        })
 
     all_fonts: set[str] = set()
     total_images = 0
+    has_annotations = False
+    has_javascript = False
 
     for page_num in range(len(doc)):
         page = doc[page_num]
         for font in page.get_fonts():
             all_fonts.add(font[3] if len(font) > 3 else "Unknown")
         total_images += len(page.get_images())
-        annots = list(page.annots() or [])
-        if annots:
-            structure_info["has_annotations"] = True
-            for annot in annots:
-                if annot.type[0] in (8, 9):
-                    findings.append({
-                        "category": "structural",
-                        "severity": "medium",
-                        "description": f"Embedded file/sound annotation on page {page_num + 1}",
-                        "details": f"Annotation type: {annot.type[1]}",
-                        "recommendation": "Review the annotation content.",
-                    })
+        for annot in (page.annots() or []):
+            has_annotations = True
+            if annot.type[0] in (8, 9):
+                findings.append({
+                    "category": "structural",
+                    "severity": "medium",
+                    "page": page_num + 1,
+                    "description": f"Embedded attachment annotation on Page {page_num + 1}",
+                    "details": f"Annotation type: {annot.type[1]}",
+                    "possible_explanation": "Attached annotation object inside PDF.",
+                    "recommendation": "Inspect attached object.",
+                })
 
-    structure_info["fonts_used"] = sorted(all_fonts)
-    structure_info["font_count"] = len(all_fonts)
-    structure_info["image_count"] = total_images
-
-    if len(all_fonts) > 8:
+    if len(all_fonts) > 10:
         findings.append({
             "category": "structural",
             "severity": "low",
-            "description": "Unusually high number of distinct fonts",
-            "details": f"Document uses {len(all_fonts)} different fonts; official documents typically use 2–4.",
-            "recommendation": "Compare layout with known genuine documents from the same source.",
+            "page": None,
+            "description": f"High number of distinct embedded fonts ({len(all_fonts)})",
+            "details": f"Fonts: {', '.join(sorted(all_fonts)[:8])}…",
+            "possible_explanation": "Can occur in multi-section merged documents or when different text blocks are overlaid.",
+            "recommendation": "Check whether font variations align with separate annexures.",
         })
 
-    try:
-        xref_count = doc.xref_length()
-        for xref in range(1, min(xref_count, 500)):
-            try:
-                obj = doc.xref_object(xref)
-                if "/JavaScript" in obj or "/JS " in obj:
-                    structure_info["has_javascript"] = True
-                    findings.append({
-                        "category": "structural",
-                        "severity": "high",
-                        "description": "Embedded JavaScript detected in PDF",
-                        "details": "PDF contains executable JavaScript, which is abnormal for legal documents.",
-                        "recommendation": "Exercise caution and do not execute scripts.",
-                    })
-                    break
-            except Exception:
-                continue
-    except Exception:
-        pass
+    for xref in range(1, min(doc.xref_length(), 500)):
+        try:
+            obj = doc.xref_object(xref)
+            if "/JavaScript" in obj or "/JS " in obj:
+                has_javascript = True
+                findings.append({
+                    "category": "structural",
+                    "severity": "high",
+                    "page": None,
+                    "description": "Embedded JavaScript detected in PDF",
+                    "details": "Executable /JavaScript object found.",
+                    "possible_explanation": "Dynamic form script or potentially unsafe PDF payload.",
+                    "recommendation": "Do not enable JavaScript execution in your PDF viewer.",
+                })
+                break
+        except Exception:
+            continue
 
     doc.close()
-    return {"structure": structure_info, "findings": findings}
+    return {
+        "metadata": metadata_info,
+        "structure": {
+            "page_count": metadata_info["page_count"],
+            "font_count": len(all_fonts),
+            "fonts_used": sorted(all_fonts),
+            "image_count": total_images,
+            "has_annotations": has_annotations,
+            "has_javascript": has_javascript,
+            "eof_markers": eof_count,
+        },
+        "findings": findings,
+    }
 
 
-# ── 3. DOCX Metadata & Structure Analysis ───────────────────────
+def _parse_pdf_date(date_str: str) -> Optional[datetime]:
+    if not date_str:
+        return None
+    clean = re.sub(r"[^0-9]", "", date_str.replace("D:", "").split("+")[0].split("-")[0].split("Z")[0])
+    for n, fmt in ((14, "%Y%m%d%H%M%S"), (12, "%Y%m%d%H%M"), (8, "%Y%m%d")):
+        if len(clean) >= n:
+            try:
+                return datetime.strptime(clean[:n], fmt)
+            except ValueError:
+                continue
+    return None
 
-def analyse_docx_metadata_and_structure(file_path: str) -> dict[str, Any]:
-    """Inspect DOCX core properties, macros, tracked changes, and comments."""
+
+# ── 3. DOCX Metadata & Structural Analysis ──────────────────────
+
+def analyse_docx_forensics(file_path: str) -> dict[str, Any]:
     import docx
 
-    findings: list[dict[str, str]] = []
+    findings: list[dict[str, Any]] = []
     meta: dict[str, Any] = {}
     struct: dict[str, Any] = {
         "has_macros": False,
@@ -252,16 +346,16 @@ def analyse_docx_metadata_and_structure(file_path: str) -> dict[str, Any]:
         val = getattr(cp, attr, None)
         if val is not None and str(val).strip():
             meta[attr] = str(val)
-    meta["paragraph_count"] = len(doc.paragraphs)
-    meta["table_count"] = len(doc.tables)
 
     if cp.created and cp.modified and cp.modified < cp.created:
         findings.append({
             "category": "metadata",
             "severity": "high",
+            "page": 1,
             "description": "DOCX modified timestamp precedes created timestamp",
             "details": f"Created: {cp.created}, Modified: {cp.modified}.",
-            "recommendation": "Verify document provenance with the author.",
+            "possible_explanation": "Clock mismatch or property editing.",
+            "recommendation": "Verify final version with document creator.",
         })
 
     with zipfile.ZipFile(file_path, "r") as zf:
@@ -274,9 +368,11 @@ def analyse_docx_metadata_and_structure(file_path: str) -> dict[str, Any]:
             findings.append({
                 "category": "structural",
                 "severity": "high",
-                "description": "Embedded VBA macro detected in DOCX",
-                "details": "Macro-enabled content is unusual in standard legal documents.",
-                "recommendation": "Inspect carefully and avoid enabling macros.",
+                "page": 1,
+                "description": "Embedded VBA macro binary detected",
+                "details": "vbaProject.bin found inside OOXML package.",
+                "possible_explanation": "Macro-enabled template or potentially unsafe active script.",
+                "recommendation": "Do not enable macros.",
             })
 
         if "word/comments.xml" in names:
@@ -284,9 +380,11 @@ def analyse_docx_metadata_and_structure(file_path: str) -> dict[str, Any]:
             findings.append({
                 "category": "structural",
                 "severity": "low",
-                "description": "Review comments present in DOCX",
-                "details": "The document contains embedded review comments.",
-                "recommendation": "Check whether all comments reflect intended final content.",
+                "page": 1,
+                "description": "Embedded review comments present",
+                "details": "word/comments.xml detected.",
+                "possible_explanation": "Document retains draft review history.",
+                "recommendation": "Confirm comments were resolved prior to execution.",
             })
 
         if "word/document.xml" in names:
@@ -296,72 +394,148 @@ def analyse_docx_metadata_and_structure(file_path: str) -> dict[str, Any]:
                 findings.append({
                     "category": "structural",
                     "severity": "medium",
-                    "description": "Unaccepted tracked changes detected in DOCX",
-                    "details": "The document contains <w:ins> or <w:del> revision markup.",
-                    "recommendation": "Review tracked revisions to confirm final agreed wording.",
+                    "page": 1,
+                    "description": "Unaccepted tracked changes (<w:ins> / <w:del>) detected",
+                    "details": "Document XML contains unaccepted insertions or deletions.",
+                    "possible_explanation": "Draft revisions were left unaccepted.",
+                    "recommendation": "Review tracked edits to establish final agreed terms.",
                 })
 
     return {"metadata": meta, "structure": struct, "findings": findings}
 
 
-# ── 4. Image Metadata Analysis ──────────────────────────────────
+# ── 4. Local Image Visual Forensics (ELA + Spatial Noise Map) ───
 
-def analyse_image_metadata(file_path: str) -> dict[str, Any]:
-    """Inspect image dimensions, format, EXIF tags, and editing-software markers."""
-    findings: list[dict[str, str]] = []
-    meta: dict[str, Any] = {}
+def run_local_visual_forensics(
+    file_path: str,
+    category: str,
+    result_dir: Path,
+    job_id: str,
+) -> dict[str, Any]:
+    """Run Error Level Analysis (ELA) and local spatial noise consistency on
+    an Image or PDF page 1. Clearly reports results as indicative only."""
+    findings: list[dict[str, Any]] = []
+    if category == "pdf":
+        doc = fitz.open(file_path)
+        pix = doc[0].get_pixmap(matrix=fitz.Matrix(140 / 72.0, 140 / 72.0))
+        doc.close()
+        arr = np.frombuffer(pix.tobytes("png"), dtype=np.uint8)
+        bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+    else:
+        bgr = load_image(file_path, max_dim=1800)
 
-    with Image.open(file_path) as img:
-        meta["format"] = img.format or "Unknown"
-        meta["mode"] = img.mode
-        meta["width"] = img.width
-        meta["height"] = img.height
-        if "dpi" in img.info:
-            meta["dpi"] = str(img.info["dpi"])
+    # Error Level Analysis (90% JPEG re-compression residual)
+    ok, enc = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, 90])
+    ela_heatmap_url = None
+    ela_stats: dict[str, Any] = {}
 
-        software = ""
-        exif = img.getexif()
-        if exif:
-            for tag_id, value in exif.items():
-                tag_name = ExifTags.TAGS.get(tag_id, str(tag_id))
-                if tag_name in ("Software", "Make", "Model", "DateTime", "DateTimeOriginal", "Artist"):
-                    meta[tag_name] = str(value)
-                if tag_name == "Software":
-                    software = str(value)
+    if ok:
+        recomp = cv2.imdecode(enc, cv2.IMREAD_COLOR)
+        diff = cv2.absdiff(bgr, recomp).astype(np.float32)
+        ela_gray = np.mean(diff, axis=2)
+        ela_vis = np.clip(ela_gray * 12.0, 0, 255).astype(np.uint8)
+        ela_color = cv2.applyColorMap(ela_vis, cv2.COLORMAP_JET)
+        save_image(ela_color, result_dir / "ela_heatmap.png")
+        ela_heatmap_url = f"/api/document-intelligence/files/auth_{job_id}/ela_heatmap.png"
 
-        for key in ("Software", "software", "Comment", "Author"):
-            if key in img.info and key not in meta:
-                meta[key] = str(img.info[key])
-                if key.lower() == "software":
-                    software = str(img.info[key])
-
-    editing_tools = ["photoshop", "gimp", "canva", "pixlr", "paint.net", "snapseed", "lightroom"]
-    for tool in editing_tools:
-        if tool in software.lower():
+        # 8x8 block residual comparison
+        h, w = ela_gray.shape
+        bh, bw = max(16, h // 8), max(16, w // 8)
+        block_means = [
+            float(np.mean(ela_gray[r:r + bh, c:c + bw]))
+            for r in range(0, h - bh + 1, bh)
+            for c in range(0, w - bw + 1, bw)
+        ]
+        med_ela = float(np.median(block_means)) if block_means else 0.0
+        max_ela = float(max(block_means)) if block_means else 0.0
+        ela_ratio = round(max_ela / max(0.5, med_ela), 2)
+        ela_stats = {
+            "median_block_ela": round(med_ela, 2),
+            "max_block_ela": round(max_ela, 2),
+            "ela_outlier_ratio": ela_ratio,
+        }
+        if ela_ratio > 6.5 and max_ela > 9.0:
             findings.append({
-                "category": "metadata",
-                "severity": "medium",
-                "description": "Image editing software signature in EXIF/metadata",
-                "details": f"Software tag reports '{software}'. Post-capture editing may have occurred.",
-                "recommendation": "Request the original unedited scan or photograph if authenticity is contested.",
+                "category": "visual_forensics",
+                "severity": "low",
+                "page": 1,
+                "description": f"Localized compression error-level variance (ratio {ela_ratio}×)",
+                "details": f"Max block ELA={max_ela:.1f} vs median={med_ela:.1f}.",
+                "possible_explanation": "Can reflect high-contrast edges/stamps OR localized digital pasting/re-saving (indicative only, not proof of tampering).",
+                "recommendation": "Inspect the ELA heatmap visually and compare with physical/original scan.",
             })
 
-    if meta.get("width", 0) < 400 or meta.get("height", 0) < 400:
-        findings.append({
-            "category": "structural",
-            "severity": "low",
-            "description": "Low image resolution",
-            "details": f"Image is {meta.get('width')}×{meta.get('height')}px, which may limit visual verification.",
-            "recommendation": "Provide a higher-resolution scan if fine text/seal inspection is needed.",
-        })
+    # Local noise uniformity across 4x4 grid in low-gradient pixels
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    lap = np.abs(cv2.Laplacian(gray, cv2.CV_32F))
+    gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
+    grad = cv2.magnitude(gx, gy)
+    flat = grad < 14.0
 
-    return {"metadata": meta, "findings": findings}
+    h, w = gray.shape
+    th, tw = max(32, h // 4), max(32, w // 4)
+    tile_noises: list[float] = []
+    for r in range(0, h - th + 1, th):
+        for c in range(0, w - tw + 1, tw):
+            patch_flat = flat[r:r + th, c:c + tw]
+            if int(np.sum(patch_flat)) > 200:
+                tile_noises.append(float(np.median(lap[r:r + th, c:c + tw][patch_flat])))
+    noise_ratio = round(max(tile_noises) / max(0.5, min(tile_noises)), 2) if len(tile_noises) >= 4 else 1.0
+    ela_stats["spatial_noise_ratio"] = noise_ratio
+
+    return {
+        "ela_heatmap_url": ela_heatmap_url,
+        "forensic_metrics": ela_stats,
+        "findings": findings,
+    }
 
 
-# ── 5. Textual Analysis (LLM-based) ─────────────────────────────
+# ── 5. Content <-> Metadata Consistency Cross-Checks ────────────
+
+def check_content_metadata_consistency(
+    ctx: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Cross-check dates inside document text against file creation/modification timestamps."""
+    findings: list[dict[str, Any]] = []
+    meta = ctx.get("metadata", {})
+    raw_c = str(meta.get("creationDate") or meta.get("created") or "")
+    if not raw_c:
+        return findings
+
+    c_dt = _parse_pdf_date(raw_c) if raw_c.startswith("D:") else None
+    if c_dt is None:
+        m = re.match(r"(\d{4})-(\d{2})-(\d{2})", raw_c)
+        if m:
+            try:
+                c_dt = datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+            except ValueError:
+                c_dt = None
+    if c_dt is None:
+        return findings
+
+    # Check if document text explicitly cites years noticeably AFTER file creation year
+    for d_ent in ctx.get("entities", {}).get("dates", [])[:15]:
+        ym = re.search(r"\b(19\d{2}|20\d{2})\b", d_ent["value"])
+        if ym:
+            text_year = int(ym.group(1))
+            if text_year > c_dt.year + 1 and c_dt.year >= 2000:
+                findings.append({
+                    "category": "consistency",
+                    "severity": "medium",
+                    "page": d_ent["page"],
+                    "description": f"Text date ({d_ent['value']}) is later than file creation year ({c_dt.year})",
+                    "details": f"Page {d_ent['page']}: '{d_ent['context'][:100]}' vs file creation {c_dt.date()}.",
+                    "possible_explanation": "Can indicate a future expiry/hearing deadline OR a wrong system clock OR an older file template reused after its creation timestamp.",
+                    "recommendation": "Confirm whether the date refers to a future deadline/term.",
+                })
+                break
+    return findings
+
+
+# ── 6. AI Textual & Multimodal Inspections (Optional) ───────────
 
 async def analyse_text_consistency(text: str, language: str = "en") -> dict[str, Any]:
-    """Use LLM to check document text for internal inconsistencies."""
     if not text or len(text.strip()) < 50:
         return {"findings": [], "overall_text_quality": "insufficient_text", "document_type_detected": "unknown"}
 
@@ -371,103 +545,51 @@ async def analyse_text_consistency(text: str, language: str = "en") -> dict[str,
     messages = [
         {"role": "system", "content": (
             "You are a forensic document analyst specializing in Indian legal documents. "
-            "Analyse the text for signs of possible inconsistency (contradictory dates, amounts, names, "
-            "inconsistent terminology, missing standard elements).\n\n"
-            "IMPORTANT RULES:\n"
-            "- Report OBSERVATIONS only, never declare the document 'fake' or 'genuine'\n"
-            "- Return ONLY valid JSON with keys: "
-            '"findings" (array of {title, detail, severity (low/medium/high), recommendation}), '
-            '"overall_text_quality" ("consistent"|"mostly_consistent"|"some_inconsistencies"|"notable_inconsistencies"), '
-            '"document_type_detected" (string)'
+            "Inspect the text for objective internal inconsistencies (conflicting dates/amounts/names, missing standard clauses).\n"
+            "Report OBSERVATIONS only; never declare a document fake or genuine.\n"
+            'Return ONLY valid JSON: {"findings": [{"title": str, "detail": str, "severity": "low"|"medium"|"high", "recommendation": str}], '
+            '"overall_text_quality": "consistent"|"mostly_consistent"|"some_inconsistencies"|"notable_inconsistencies", '
+            '"document_type_detected": str}'
         )},
         {"role": "user", "content": f"Analyse this document text ({lang}):\n\n{text[:8000]}"},
     ]
-
     raw = await complete_text(messages)
-    return _parse_analysis_findings(raw)
+    return _parse_findings_json(raw, "textual", "overall_text_quality")
 
-
-def _parse_analysis_findings(raw: str) -> dict[str, Any]:
-    fenced = re.search(r"```(?:json)?\s*([\s\S]*?)```", raw)
-    candidate = (fenced.group(1) if fenced else raw).strip()
-    start = candidate.find("{")
-    end = candidate.rfind("}")
-
-    defaults: dict[str, Any] = {
-        "findings": [],
-        "overall_text_quality": "unknown",
-        "document_type_detected": "unknown",
-    }
-
-    if start == -1 or end == -1:
-        return defaults
-
-    try:
-        parsed = json.loads(candidate[start:end + 1])
-        findings = []
-        for f in parsed.get("findings", []):
-            if isinstance(f, dict):
-                findings.append({
-                    "category": "textual",
-                    "severity": str(f.get("severity", "low")).lower(),
-                    "description": str(f.get("title", "Text observation")),
-                    "details": str(f.get("detail", "")),
-                    "recommendation": str(f.get("recommendation", "")),
-                })
-        return {
-            "findings": findings,
-            "overall_text_quality": str(parsed.get("overall_text_quality", "unknown")),
-            "document_type_detected": str(parsed.get("document_type_detected", "unknown")),
-        }
-    except (json.JSONDecodeError, ValueError):
-        return defaults
-
-
-# ── 6. Visual Analysis (Gemini multimodal) ──────────────────────
 
 async def analyse_visual_authenticity(file_path: str, category: str) -> dict[str, Any]:
-    """Use Gemini vision on an image or rendered PDF page 1."""
     import httpx
 
     api_key = os.getenv("GOOGLE_API_KEY", "").strip()
     if not api_key:
-        return {"findings": [], "error": "Visual AI analysis unavailable (API key not configured)."}
-
+        return {"findings": [], "error": "Visual AI check unavailable (API key not configured)."}
     model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
 
-    try:
-        if category == "pdf":
-            doc = fitz.open(file_path)
-            pix = doc[0].get_pixmap(matrix=fitz.Matrix(150 / 72.0, 150 / 72.0))
-            img_bytes = pix.tobytes("png")
-            doc.close()
-        else:
-            with Image.open(file_path) as im:
-                im.load()
-                if max(im.size) > 2000:
-                    im.thumbnail((2000, 2000))
-                import io
-                buf = io.BytesIO()
-                im.convert("RGB").save(buf, format="PNG")
-                img_bytes = buf.getvalue()
-    except Exception as exc:
-        return {"findings": [], "error": f"Could not prepare image for visual inspection: {exc}"}
+    if category == "pdf":
+        doc = fitz.open(file_path)
+        img_bytes = doc[0].get_pixmap(matrix=fitz.Matrix(150 / 72.0, 150 / 72.0)).tobytes("png")
+        doc.close()
+    else:
+        with Image.open(file_path) as im:
+            im.load()
+            if max(im.size) > 1800:
+                im.thumbnail((1800, 1800))
+            buf = io.BytesIO()
+            im.convert("RGB").save(buf, format="PNG")
+            img_bytes = buf.getvalue()
 
     b64 = base64.b64encode(img_bytes).decode("utf-8")
-    prompt = (
-        "You are a forensic document analyst examining this document image for visual authenticity indicators.\n"
-        "Report ONLY visual observations (pasting/editing artifacts, mismatched fonts/alignment, unusual stamp/signature placement).\n"
-        "Never declare a document fake or genuine.\n"
-        'Return ONLY valid JSON: {"findings": [{"title": str, "detail": str, "severity": "low"|"medium"|"high", "recommendation": str}], '
-        '"overall_visual_quality": "clean"|"minor_irregularities"|"notable_irregularities", '
-        '"has_visible_signatures": bool, "has_visible_stamps": bool}'
-    )
-
     body = {
         "contents": [{
             "role": "user",
             "parts": [
-                {"text": prompt},
+                {"text": (
+                    "Inspect this legal document image for visual forensic indicators (pasted regions, "
+                    "mismatched fonts/alignment, unusual stamp/signature artifacts). Report OBSERVATIONS only; never declare fake/genuine. "
+                    'Return ONLY valid JSON: {"findings": [{"title": str, "detail": str, "severity": "low"|"medium"|"high", "recommendation": str}], '
+                    '"overall_visual_quality": "clean"|"minor_irregularities"|"notable_irregularities", '
+                    '"has_visible_signatures": bool, "has_visible_stamps": bool}'
+                )},
                 {"inline_data": {"mime_type": "image/png", "data": b64}},
             ],
         }],
@@ -477,59 +599,72 @@ async def analyse_visual_authenticity(file_path: str, category: str) -> dict[str
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
     async with httpx.AsyncClient(timeout=60.0) as client:
         response = await client.post(url, json=body)
-
     if response.status_code >= 400:
-        return {"findings": [], "error": f"Visual AI inspection unavailable (HTTP {response.status_code})."}
-
+        return {"findings": [], "error": f"Visual AI check unavailable (HTTP {response.status_code})."}
     data = response.json()
-    raw_text = ""
-    for candidate in data.get("candidates", []):
-        for part in candidate.get("content", {}).get("parts", []):
-            if "text" in part:
-                raw_text += part["text"]
+    raw_text = "".join(
+        p.get("text", "")
+        for c in data.get("candidates", [])
+        for p in c.get("content", {}).get("parts", [])
+    )
+    return _parse_findings_json(raw_text, "visual", "overall_visual_quality")
 
-    return _parse_visual_findings(raw_text)
 
-
-def _parse_visual_findings(raw: str) -> dict[str, Any]:
+def _parse_findings_json(raw: str, category: str, quality_key: str) -> dict[str, Any]:
     fenced = re.search(r"```(?:json)?\s*([\s\S]*?)```", raw)
     candidate = (fenced.group(1) if fenced else raw).strip()
-    start = candidate.find("{")
-    end = candidate.rfind("}")
-
-    defaults: dict[str, Any] = {
-        "findings": [],
-        "overall_visual_quality": "unknown",
-        "has_visible_signatures": False,
-        "has_visible_stamps": False,
-    }
-
+    start, end = candidate.find("{"), candidate.rfind("}")
     if start == -1 or end == -1:
-        return defaults
-
+        return {"findings": [], quality_key: "unknown"}
     try:
         parsed = json.loads(candidate[start:end + 1])
-        findings = []
-        for f in parsed.get("findings", []):
-            if isinstance(f, dict):
-                findings.append({
-                    "category": "visual",
-                    "severity": str(f.get("severity", "low")).lower(),
-                    "description": str(f.get("title", "Visual observation")),
-                    "details": str(f.get("detail", "")),
-                    "recommendation": str(f.get("recommendation", "")),
-                })
-        return {
-            "findings": findings,
-            "overall_visual_quality": str(parsed.get("overall_visual_quality", "unknown")),
-            "has_visible_signatures": bool(parsed.get("has_visible_signatures", False)),
-            "has_visible_stamps": bool(parsed.get("has_visible_stamps", False)),
-        }
+        findings = [
+            {
+                "category": category,
+                "severity": str(f.get("severity", "low")).lower(),
+                "page": 1,
+                "description": str(f.get("title", "Observation")),
+                "details": str(f.get("detail", "")),
+                "possible_explanation": "Automated AI observation; verify visually.",
+                "recommendation": str(f.get("recommendation", "")),
+            }
+            for f in parsed.get("findings", [])
+            if isinstance(f, dict)
+        ]
+        return {**parsed, "findings": findings}
     except (json.JSONDecodeError, ValueError):
-        return defaults
+        return {"findings": [], quality_key: "unknown"}
 
 
-# ── Main Authenticity Assessment ────────────────────────────────
+def _write_authenticity_report(result_dir: Path, filename: str, data: dict[str, Any]) -> str:
+    lines = [
+        f"# Authenticity & Forensic Verification Report: {filename}",
+        "",
+        f"- **Verification Status:** {data.get('verification_status', '')}",
+        f"- **Risk Indicator:** {data.get('overall_risk_level', '')}",
+        f"- **SHA-256:** `{data.get('document_info', {}).get('sha256', '')}`",
+        "",
+        "## Summary",
+        str(data.get("summary", "")),
+        "",
+        "## Verification Checks",
+    ]
+    for chk in data.get("checks", []):
+        lines.append(f"- **{chk['name']}** [{chk['result']}]: {chk['explanation']}")
+    lines.extend(["", "## Findings"])
+    if not data.get("findings"):
+        lines.append("No anomalies flagged.")
+    else:
+        for i, f in enumerate(data["findings"], 1):
+            lines.append(f"{i}. **[{f['severity'].upper()}] ({f['category']})** {f['description']} — {f['details']}")
+    lines.extend(["", "## Limitations", *[f"- {l}" for l in data.get("limitations", [])]])
+
+    p = result_dir / "authenticity_report.md"
+    p.write_text("\n".join(lines), encoding="utf-8")
+    return p.name
+
+
+# ── Main Authenticity Assessment Entry Point ────────────────────
 
 async def assess_authenticity(
     file_path: str,
@@ -538,223 +673,246 @@ async def assess_authenticity(
     document_text: Optional[str] = None,
     original_filename: Optional[str] = None,
 ) -> dict[str, Any]:
-    """Run comprehensive authenticity & integrity checks on Image, PDF, or DOCX."""
+    """Run comprehensive authenticity & forensic verification on Image, PDF, or DOCX."""
     t0 = time.perf_counter()
     validation = validate_uploaded_file(file_path, mime_type)
     category = validation["category"]
     orig_name = original_filename or Path(file_path).name
+
     job_id = uuid.uuid4().hex[:12]
+    result_dir = ENHANCED_DIR / f"auth_{job_id}"
+    result_dir.mkdir(parents=True, exist_ok=True)
 
-    all_findings: list[dict[str, str]] = []
+    ctx = await extract_rich_document_context(
+        file_path, mime_type, original_filename=orig_name, render_previews=False
+    )
+
+    all_findings: list[dict[str, Any]] = []
     checks: list[dict[str, Any]] = []
-    metadata_analysis: dict[str, Any] = {}
-    structural_analysis: dict[str, Any] = {}
+    metadata_analysis: dict[str, Any] = ctx.get("metadata", {})
+    structural_analysis: dict[str, Any] = ctx.get("structure", {})
+    sig_info: Optional[dict[str, Any]] = None
+    ela_heatmap_url: Optional[str] = None
+    forensic_metrics: dict[str, Any] = {}
 
-    # Check 1: File integrity & format match
+    # 1. File Integrity & Extension Match
+    checks.append({
+        "name": "File Format & SHA-256 Integrity",
+        "status": "warning" if validation["extension_mismatch"] else "passed",
+        "inspected": "File header magic bytes, size, and SHA-256 digest",
+        "result": "Extension mismatch" if validation["extension_mismatch"] else "Verified",
+        "explanation": (
+            f"Internal format '{validation['actual_format']}' differs from filename extension."
+            if validation["extension_mismatch"]
+            else f"Valid {validation['actual_format'].upper()} package matching its extension."
+        ),
+        "evidence": f"SHA-256: {validation['sha256']}",
+        "limitation": "File hashes prove byte integrity from upload time, not original authorship.",
+    })
     if validation["extension_mismatch"]:
         all_findings.append({
             "category": "integrity",
             "severity": "medium",
-            "description": "File extension does not match internal format",
-            "details": f"Actual file format detected as '{validation['actual_format']}', which differs from filename extension.",
-            "recommendation": "Confirm why the file was renamed before relying on it.",
-        })
-        checks.append({
-            "name": "File Format & Integrity",
-            "status": "warning",
-            "result": "Extension mismatch",
-            "explanation": f"Detected internal format '{validation['actual_format']}' differs from filename extension.",
-            "evidence": f"SHA-256: {validation['sha256'][:16]}…",
-        })
-    else:
-        checks.append({
-            "name": "File Format & Integrity",
-            "status": "passed",
-            "result": "Verified",
-            "explanation": f"Valid {validation['actual_format'].upper()} file structure with matching extension.",
-            "evidence": f"SHA-256: {validation['sha256'][:16]}… · {validation['size_bytes']} bytes",
+            "page": None,
+            "description": "Filename extension does not match internal format",
+            "details": f"Actual format is '{validation['actual_format']}'.",
+            "possible_explanation": "File was renamed manually or saved with incorrect extension.",
+            "recommendation": "Confirm source of file.",
         })
 
-    # Check 2 & 3: Format-specific metadata & structure
+    # 2. Format-specific metadata, structure, and cryptographic signatures
     if category == "pdf":
-        meta_res = analyse_pdf_metadata(file_path)
-        metadata_analysis = meta_res.get("metadata", {})
-        all_findings.extend(meta_res.get("findings", []))
+        pdf_res = analyse_pdf_metadata_and_structure(file_path)
+        metadata_analysis = {**metadata_analysis, **pdf_res["metadata"]}
+        structural_analysis = {**structural_analysis, **pdf_res["structure"]}
+        all_findings.extend(pdf_res["findings"])
 
-        struct_res = analyse_pdf_structure(file_path)
-        structural_analysis = struct_res.get("structure", {})
-        all_findings.extend(struct_res.get("findings", []))
+        sig_info = verify_pdf_signatures(file_path)
+        all_findings.extend(sig_info["findings"])
 
-        meta_warnings = [f for f in meta_res.get("findings", []) if f["severity"] in ("medium", "high")]
+        has_sig = sig_info["has_digital_signature"]
         checks.append({
-            "name": "PDF Metadata Inspection",
-            "status": "warning" if meta_warnings else "passed",
-            "result": "Observations noted" if meta_warnings else "No anomalies",
-            "explanation": f"Inspected creator/producer, timestamps, and {metadata_analysis.get('page_count', 0)} page(s).",
-            "evidence": ", ".join(f"{k}={v}" for k, v in list(metadata_analysis.items())[:4]) or "Minimal metadata",
+            "name": "Cryptographic Digital Signatures",
+            "status": "passed" if has_sig and not sig_info["findings"] else ("warning" if sig_info["findings"] else "info"),
+            "inspected": "PDF /Sig fields, /ByteRange coverage, PKCS#7 / CMS X.509 certificates",
+            "result": "Signature parsed" if has_sig else "No digital signature",
+            "explanation": sig_info["summary"],
+            "evidence": (
+                f"Signer(s): {', '.join(s.get('signer_name', 'Unknown') for s in sig_info['signatures'])}"
+                if sig_info["signatures"]
+                else f"Incremental EOF markers: {metadata_analysis.get('eof_markers', 1)}"
+            ),
+            "limitation": "Root CA chain & revocation (CRL/OCSP) verification requires an online PKI trust store.",
         })
 
-        has_sig = meta_res.get("has_digital_signature", False)
         checks.append({
-            "name": "Digital Signature Presence",
-            "status": "passed" if has_sig else "info",
-            "result": "Signature field present" if has_sig else "No digital signature",
-            "explanation": (
-                "Embedded PDF signature field detected (cryptographic chain must be verified in a dedicated PDF viewer)."
-                if has_sig
-                else "No embedded cryptographic signature found. Note: absence of a digital signature does NOT prove a document is fraudulent."
-            ),
-            "evidence": f"EOF markers: {metadata_analysis.get('eof_markers', 1)}",
-        })
-
-        struct_warnings = [f for f in struct_res.get("findings", []) if f["severity"] in ("medium", "high")]
-        checks.append({
-            "name": "PDF Structural Inspection",
-            "status": "warning" if struct_warnings else "passed",
-            "result": "Suspicious indicators" if struct_warnings else "Clean structure",
-            "explanation": (
-                f"Checked {structural_analysis.get('font_count', 0)} font(s), "
-                f"{structural_analysis.get('image_count', 0)} image(s), annotations, and JavaScript."
-            ),
-            "evidence": f"JavaScript: {'Yes' if structural_analysis.get('has_javascript') else 'No'}",
+            "name": "PDF Metadata & Structural Integrity",
+            "status": "warning" if any(f["severity"] in ("medium", "high") for f in pdf_res["findings"]) else "passed",
+            "inspected": "Creator/producer metadata, timestamps, fonts, annotations, JavaScript, %%EOF revisions",
+            "result": "Observations noted" if pdf_res["findings"] else "No anomalies",
+            "explanation": f"Inspected {structural_analysis['page_count']} page(s), {structural_analysis['font_count']} font(s), {structural_analysis['eof_markers']} EOF marker(s).",
+            "evidence": f"Creator: {metadata_analysis.get('creator', 'N/A')} | Producer: {metadata_analysis.get('producer', 'N/A')}",
+            "limitation": "Legitimate scanners and PDF writers frequently strip or omit creator metadata.",
         })
 
     elif category == "docx":
-        docx_res = analyse_docx_metadata_and_structure(file_path)
-        metadata_analysis = docx_res.get("metadata", {})
-        structural_analysis = docx_res.get("structure", {})
-        all_findings.extend(docx_res.get("findings", []))
+        docx_res = analyse_docx_forensics(file_path)
+        metadata_analysis = {**metadata_analysis, **docx_res["metadata"]}
+        structural_analysis = {**structural_analysis, **docx_res["structure"]}
+        all_findings.extend(docx_res["findings"])
 
         checks.append({
-            "name": "DOCX Core Properties",
-            "status": "warning" if any(f["category"] == "metadata" for f in docx_res["findings"]) else "passed",
-            "result": "Inspected",
-            "explanation": "Checked author, revision count, and creation/modification timestamps.",
-            "evidence": f"Revision: {metadata_analysis.get('revision', 'N/A')} · Author: {metadata_analysis.get('author', 'N/A')}",
-        })
-        checks.append({
-            "name": "DOCX Structure & Macros",
-            "status": "warning" if structural_analysis.get("has_macros") or structural_analysis.get("has_tracked_changes") else "passed",
-            "result": "Indicators found" if (structural_analysis.get("has_macros") or structural_analysis.get("has_tracked_changes")) else "Clean structure",
-            "explanation": "Checked for VBA macros, unaccepted tracked changes, and review comments.",
-            "evidence": f"Media items: {structural_analysis.get('embedded_media_count', 0)}",
+            "name": "DOCX Metadata & OOXML Forensics",
+            "status": "warning" if any(f["severity"] in ("medium", "high") for f in docx_res["findings"]) else "passed",
+            "inspected": "OOXML core properties, VBA macros, tracked changes, review comments",
+            "result": "Indicators noted" if docx_res["findings"] else "Clean OOXML package",
+            "explanation": f"Revision={metadata_analysis.get('revision', 'N/A')}, Macros={'Yes' if structural_analysis['has_macros'] else 'No'}, TrackedChanges={'Yes' if structural_analysis['has_tracked_changes'] else 'No'}.",
+            "evidence": f"Author: {metadata_analysis.get('author', 'N/A')} | Last modified by: {metadata_analysis.get('last_modified_by', 'N/A')}",
+            "limitation": "Word XML metadata can be edited in any ZIP/XML editor.",
         })
 
     elif category == "image":
-        img_res = analyse_image_metadata(file_path)
-        metadata_analysis = img_res.get("metadata", {})
-        all_findings.extend(img_res.get("findings", []))
+        with Image.open(file_path) as im:
+            exif = im.getexif()
+            sw = ""
+            if exif:
+                for tid, val in exif.items():
+                    if ExifTags.TAGS.get(tid) == "Software":
+                        sw = str(val)
+            if any(t in sw.lower() for t in ("photoshop", "gimp", "canva", "pixlr", "lightroom")):
+                all_findings.append({
+                    "category": "metadata",
+                    "severity": "medium",
+                    "page": 1,
+                    "description": f"Image editing software in EXIF: '{sw}'",
+                    "details": f"EXIF Software tag identifies '{sw}'.",
+                    "possible_explanation": "Image was cropped, resized, or edited in graphic software.",
+                    "recommendation": "Request unedited camera original if contested.",
+                })
         checks.append({
-            "name": "Image Metadata & EXIF",
-            "status": "warning" if any(f["severity"] in ("medium", "high") for f in img_res["findings"]) else "passed",
+            "name": "Image Metadata & EXIF Inspection",
+            "status": "warning" if any(f["category"] == "metadata" for f in all_findings) else "passed",
+            "inspected": "Image container format, resolution, DPI, and EXIF tags",
             "result": "Inspected",
-            "explanation": f"Inspected {metadata_analysis.get('format', 'image')} ({metadata_analysis.get('width')}×{metadata_analysis.get('height')}px) EXIF/software tags.",
-            "evidence": f"Software: {metadata_analysis.get('Software', 'None recorded')}",
+            "explanation": f"{metadata_analysis.get('format')} ({metadata_analysis.get('width')}×{metadata_analysis.get('height')}px).",
+            "evidence": f"EXIF Software: {metadata_analysis.get('Software', 'None recorded')}",
+            "limitation": "Messaging apps (e.g. WhatsApp) strip EXIF metadata routinely.",
         })
 
-    # Check 4: Textual consistency (extract local text if not supplied)
-    extracted_text = document_text or ""
-    if not extracted_text:
-        try:
-            if category == "pdf":
-                doc = fitz.open(file_path)
-                extracted_text = "\n".join(p.get_text("text") for p in doc).strip()
-                doc.close()
-            elif category == "docx":
-                import docx
-                d = docx.Document(file_path)
-                extracted_text = "\n".join(p.text for p in d.paragraphs if p.text.strip())
-            elif category == "text":
-                extracted_text = Path(file_path).read_text(encoding="utf-8", errors="replace")
-        except Exception:
-            extracted_text = ""
+    # 3. Content <-> Metadata Consistency
+    cons_findings = check_content_metadata_consistency(ctx)
+    all_findings.extend(cons_findings)
+    checks.append({
+        "name": "Content vs. Metadata Cross-Check",
+        "status": "warning" if cons_findings else "passed",
+        "inspected": "Document text dates compared against embedded creation/modification timestamps",
+        "result": f"{len(cons_findings)} note(s)" if cons_findings else "Consistent",
+        "explanation": "Checked whether dates stated inside text conflict unreasonably with file metadata.",
+        "evidence": f"Extracted dates checked: {len(ctx.get('entities', {}).get('dates', []))}",
+        "limitation": "Future agreement expiry dates or hearing dates are legitimately later than file creation dates.",
+    })
 
+    # 4. Local Visual Forensics (ELA + Spatial Noise Map) for PDF & Images
+    if category in ("pdf", "image"):
+        vis_local = run_local_visual_forensics(file_path, category, result_dir, job_id)
+        ela_heatmap_url = vis_local["ela_heatmap_url"]
+        forensic_metrics = vis_local["forensic_metrics"]
+        all_findings.extend(vis_local["findings"])
+        checks.append({
+            "name": "Error Level Analysis (ELA) & Spatial Noise Consistency",
+            "status": "warning" if vis_local["findings"] else "passed",
+            "inspected": "JPEG re-compression residuals & 4×4 spatial noise distribution",
+            "result": f"ELA outlier ratio {forensic_metrics.get('ela_outlier_ratio', 1.0)}×",
+            "explanation": "Examined block compression differences and noise consistency for signs of localized pasting.",
+            "evidence": f"Noise spatial spread ratio: {forensic_metrics.get('spatial_noise_ratio', 1.0)}×",
+            "limitation": "ELA & noise variance are indicative only; physical scan lighting and sharp text naturally raise local residuals.",
+        })
+
+    # 5. Optional AI Textual & Visual Consistency (graceful offline degradation)
+    extracted_text = document_text or ctx.get("full_text", "")
     if len(extracted_text.strip()) >= 50:
         try:
-            text_res = await analyse_text_consistency(extracted_text, language)
-            all_findings.extend(text_res.get("findings", []))
+            txt_ai = await analyse_text_consistency(extracted_text, language)
+            all_findings.extend(txt_ai.get("findings", []))
             checks.append({
-                "name": "Textual Consistency Analysis",
-                "status": "warning" if text_res.get("findings") else "passed",
-                "result": text_res.get("overall_text_quality", "checked").replace("_", " ").title(),
-                "explanation": "Checked names, dates, amounts, and legal terminology for internal contradictions.",
-                "evidence": f"Detected type: {text_res.get('document_type_detected', 'Document')}",
+                "name": "AI Textual Consistency Inspection",
+                "status": "warning" if txt_ai.get("findings") else "passed",
+                "inspected": "Internal text dates, names, amounts, and terminology",
+                "result": str(txt_ai.get("overall_text_quality", "checked")).replace("_", " ").title(),
+                "explanation": "Reviewed document text for contradictory details.",
+                "evidence": f"Detected type: {txt_ai.get('document_type_detected', 'Document')}",
+                "limitation": "AI text review is probabilistic and must be verified against source records.",
             })
         except Exception as exc:
             checks.append({
-                "name": "Textual Consistency Analysis",
+                "name": "AI Textual Consistency Inspection",
                 "status": "unavailable",
-                "result": "Analysis unavailable",
-                "explanation": f"AI textual consistency check could not complete ({exc}). Local checks still succeeded.",
+                "inspected": "Textual consistency via AI",
+                "result": "Technical verification unavailable",
+                "explanation": f"AI service unreachable ({type(exc).__name__}); local forensic checks completed normally.",
                 "evidence": None,
+                "limitation": "Requires active Gemini API connectivity.",
             })
-    else:
-        checks.append({
-            "name": "Textual Consistency Analysis",
-            "status": "info",
-            "result": "Insufficient digital text",
-            "explanation": "Document has fewer than 50 characters of selectable text (likely a scanned image).",
-            "evidence": None,
-        })
 
-    # Check 5: Visual inspection for PDFs and Images
     if category in ("pdf", "image"):
         try:
-            vis_res = await analyse_visual_authenticity(file_path, category)
-            if vis_res.get("error"):
+            vis_ai = await analyse_visual_authenticity(file_path, category)
+            if vis_ai.get("error"):
                 checks.append({
-                    "name": "Visual Forensics Inspection",
+                    "name": "AI Visual Forensics Inspection",
                     "status": "unavailable",
-                    "result": "Analysis unavailable",
-                    "explanation": vis_res["error"],
+                    "inspected": "Visual alignment & stamps via vision model",
+                    "result": "Technical verification unavailable",
+                    "explanation": vis_ai["error"],
                     "evidence": None,
+                    "limitation": "Requires active Gemini Vision API connectivity.",
                 })
             else:
-                all_findings.extend(vis_res.get("findings", []))
+                all_findings.extend(vis_ai.get("findings", []))
                 checks.append({
-                    "name": "Visual Forensics Inspection",
-                    "status": "warning" if vis_res.get("findings") else "passed",
-                    "result": vis_res.get("overall_visual_quality", "checked").replace("_", " ").title(),
-                    "explanation": "Inspected font uniformity, alignment, stamp/signature placement, and editing artifacts.",
-                    "evidence": (
-                        f"Visible signatures: {'Yes' if vis_res.get('has_visible_signatures') else 'No'} · "
-                        f"Stamps: {'Yes' if vis_res.get('has_visible_stamps') else 'No'}"
-                    ),
+                    "name": "AI Visual Forensics Inspection",
+                    "status": "warning" if vis_ai.get("findings") else "passed",
+                    "inspected": "Visual uniformity, stamp/signature placement, typography",
+                    "result": str(vis_ai.get("overall_visual_quality", "checked")).replace("_", " ").title(),
+                    "explanation": "Inspected page rendering for irregular overlays or visual splicing.",
+                    "evidence": f"Visible signatures: {'Yes' if vis_ai.get('has_visible_signatures') else 'No'} · Stamps: {'Yes' if vis_ai.get('has_visible_stamps') else 'No'}",
+                    "limitation": "Visual inspection cannot detect well-forged physical documents scanned cleanly.",
                 })
         except Exception as exc:
             checks.append({
-                "name": "Visual Forensics Inspection",
+                "name": "AI Visual Forensics Inspection",
                 "status": "unavailable",
-                "result": "Analysis unavailable",
-                "explanation": f"Visual inspection skipped: {exc}",
+                "inspected": "Visual alignment via vision model",
+                "result": "Technical verification unavailable",
+                "explanation": f"Visual AI skipped ({type(exc).__name__}).",
                 "evidence": None,
+                "limitation": "Requires active Gemini Vision API connectivity.",
             })
 
-    # Compile risk level & verification status
-    high_count = sum(1 for f in all_findings if f.get("severity") == "high")
-    medium_count = sum(1 for f in all_findings if f.get("severity") == "medium")
+    # Calibrated Overall Assessment (no invented percentage scores!)
+    high_cnt = sum(1 for f in all_findings if f.get("severity") == "high")
+    med_cnt = sum(1 for f in all_findings if f.get("severity") == "medium")
 
-    if high_count >= 1:
+    if high_cnt >= 1:
         risk_level = "High"
-        verification_status = "Suspicious indicators detected"
-        confidence = "High concern — manual verification strongly advised"
-    elif medium_count >= 2:
+        verification_status = "Potential anomalies detected"
+        confidence = "Substantial structural/metadata indicators require manual review"
+    elif med_cnt >= 1:
         risk_level = "Medium"
-        verification_status = "Suspicious indicators detected"
-        confidence = "Moderate concern"
-    elif medium_count == 1 or len(all_findings) > 0:
+        verification_status = "Potential anomalies detected"
+        confidence = "Moderate indicators observed; corroborate with issuing authority"
+    elif len(all_findings) > 0:
         risk_level = "Low"
         verification_status = "Minor observations noted"
-        confidence = "Low concern"
+        confidence = "Low-severity metadata/forensic observations only"
     else:
         risk_level = "Low"
-        verification_status = "No automated concerns detected"
-        confidence = "No automated anomalies found"
+        verification_status = "No significant authenticity anomalies detected"
+        confidence = "Checks completed without significant automated anomalies"
 
     recommendations = [
-        "Contact the issuing authority or institution directly to confirm authenticity.",
-        "Compare with known genuine samples from the same issuing office.",
-        "For high-stakes disputes, engage a certified forensic document examiner.",
+        "Confirm document validity directly with the issuing authority or official portal.",
+        "Compare layout, serial numbers, and seals against known genuine originals.",
     ]
     for f in all_findings:
         rec = f.get("recommendation", "").strip()
@@ -762,21 +920,19 @@ async def assess_authenticity(
             recommendations.append(rec)
 
     limitations = [
-        "Automated digital inspection cannot conclusively prove or disprove authenticity.",
-        "Absence of a digital signature does not establish that a document is fraudulent.",
-        "Genuine-looking metadata can be altered or stripped by legitimate scanning tools.",
-        "A clean automated report is NOT a legal certification of genuineness.",
+        "Automated forensic inspection detects digital anomalies and metadata indicators; it NEVER proves a document is genuine or definitively forged.",
+        "Absence of a digital signature does NOT imply forgery.",
+        "ELA and noise variance can highlight normal high-contrast stamps or physical scanner artifacts.",
+        "Cryptographic CA root trust & revocation checks require an online OS/PKI verifier.",
     ]
 
     summary = (
-        f"Completed {len(checks)} integrity, metadata, structural, and content checks on '{orig_name}' "
+        f"Executed {len(checks)} forensic, integrity, structural, and consistency checks on '{orig_name}' "
         f"({validation['actual_format'].upper()}, {validation['size_bytes']:,} bytes). "
-        f"Status: {verification_status} ({len(all_findings)} finding(s) recorded)."
+        f"Assessment: {verification_status} ({len(all_findings)} finding(s))."
     )
 
-    duration_ms = round((time.perf_counter() - t0) * 1000)
-
-    return {
+    result = {
         "success": True,
         "job_id": job_id,
         "status": "completed",
@@ -791,6 +947,9 @@ async def assess_authenticity(
             "sha256": validation["sha256"],
             "metadata": metadata_analysis,
         },
+        "signature_verification": sig_info,
+        "ela_heatmap_url": ela_heatmap_url,
+        "forensic_metrics": forensic_metrics,
         "checks": checks,
         "findings": all_findings,
         "recommendations": recommendations[:8],
@@ -798,9 +957,12 @@ async def assess_authenticity(
         "limitations": limitations,
         "metadata_analysis": metadata_analysis,
         "structural_analysis": structural_analysis,
-        "duration_ms": duration_ms,
+        "duration_ms": round((time.perf_counter() - t0) * 1000),
         "disclaimer": (
-            "This automated assessment reports digital metadata, structural, and visual indicators only. "
-            "It cannot conclusively certify or invalidate any legal document."
+            "Forensic checks report observed digital indicators only and cannot certify legal genuineness."
         ),
     }
+
+    rep_name = _write_authenticity_report(result_dir, orig_name, result)
+    result["report_download_url"] = f"/api/document-intelligence/files/auth_{job_id}/{rep_name}"
+    return result

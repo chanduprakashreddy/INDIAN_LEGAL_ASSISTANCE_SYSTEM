@@ -85,6 +85,30 @@ class ExportDocumentRequest(BaseModel):
 # ── Document Intelligence request models ─────────────────────────
 
 
+class DocumentQualitySettings(BaseModel):
+    preset: Literal["auto", "conservative", "manual"] = "auto"
+    denoise_intensity: Optional[int] = Field(default=None, ge=0, le=10)
+    sharpen_intensity: Optional[int] = Field(default=None, ge=0, le=10)
+    contrast_intensity: Optional[int] = Field(default=None, ge=0, le=10)
+    background_correction: Optional[bool] = None
+    deskew: Optional[bool] = None
+    preserve_colors: bool = True
+
+
+class DocumentAnalyzeQualityRequest(BaseModel):
+    sessionId: str = Field(..., min_length=1)
+    documentId: str = Field(..., min_length=1)
+    settings: Optional[DocumentQualitySettings] = None
+
+
+class DocumentRestoreEnhanceRequest(BaseModel):
+    sessionId: str = Field(..., min_length=1)
+    documentId: str = Field(..., min_length=1)
+    language: str = Field(default="en", min_length=2, max_length=5)
+    text_mode: Optional[str] = None
+    settings: Optional[DocumentQualitySettings] = None
+
+
 class DocumentEnhanceRequest(BaseModel):
     sessionId: str = Field(..., min_length=1)
     documentId: str = Field(..., min_length=1)
@@ -122,6 +146,14 @@ class DocumentQARequest(BaseModel):
     sessionId: str = Field(..., min_length=1)
     documentId: str = Field(..., min_length=1)
     question: str = Field(..., min_length=1, max_length=2000)
+    language: str = Field(default="en", min_length=2, max_length=5)
+
+
+class DocumentFollowupRequest(BaseModel):
+    sessionId: str = Field(..., min_length=1)
+    module: Literal["analyze", "authenticity", "compare"]
+    question: str = Field(..., min_length=1, max_length=2000)
+    contextData: dict = Field(default_factory=dict)
     language: str = Field(default="en", min_length=2, max_length=5)
 
 
