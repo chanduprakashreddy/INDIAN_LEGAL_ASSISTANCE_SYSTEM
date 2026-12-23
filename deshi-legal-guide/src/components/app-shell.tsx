@@ -1,4 +1,4 @@
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import {
   BookOpen,
   Briefcase,
@@ -100,9 +100,10 @@ export function LanguagePicker({ className }: { className?: string }) {
 }
 
 function AccountControl() {
-  const { user, loading, setAuthModalOpen, signOut } = useAuth();
+  const navigate = useNavigate();
+  const { user, isDemo, loading, setAuthModalOpen, signOut } = useAuth();
   if (loading) return null;
-  if (!user) {
+  if (!user && !isDemo) {
     return (
       <Button
         variant="outline"
@@ -121,23 +122,31 @@ function AccountControl() {
         <Button
           variant="outline"
           size="sm"
-          className="h-9 max-w-[160px] gap-1.5 rounded-lg border-border/80 bg-card/80 px-2.5 text-xs font-medium"
+          className="h-9 max-w-[175px] gap-1.5 rounded-lg border-border/80 bg-card/80 px-2.5 text-xs font-medium"
         >
           <User className="size-3.5 shrink-0 text-brass-foreground dark:text-brass" />
-          <span className="truncate">{user.email ?? "Account"}</span>
+          <span className="truncate">{user?.email ?? "Demo Account"}</span>
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-52">
+      <DropdownMenuContent align="end" className="w-56">
         <DropdownMenuLabel className="truncate text-xs font-normal text-muted-foreground">
-          {user.email}
+          {user ? user.email : "Demo Session (Local)"}
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
+        {isDemo && (
+          <DropdownMenuItem onClick={() => setAuthModalOpen(true)}>
+            <LogIn className="size-3.5" />
+            Sign In / Create Account
+          </DropdownMenuItem>
+        )}
         <DropdownMenuItem
           className="text-destructive focus:text-destructive"
-          onClick={() => void signOut()}
+          onClick={() => {
+            void signOut().then(() => navigate({ to: "/login" }));
+          }}
         >
           <LogOut className="size-3.5" />
-          Sign Out
+          {isDemo ? "Exit Demo" : "Sign Out"}
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

@@ -13,7 +13,9 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as ChatRouteImport } from './routes/chat'
 import { Route as DocumentsRouteImport } from './routes/documents'
 import { Route as LibraryRouteImport } from './routes/library'
+import { Route as LoginRouteImport } from './routes/login'
 import { Route as MattersRouteImport } from './routes/matters'
+import { Route as SignupRouteImport } from './routes/signup'
 import { Route as ApiChatRouteImport } from './routes/api/chat'
 
 const IndexRoute = IndexRouteImport.update({
@@ -36,9 +38,19 @@ const LibraryRoute = LibraryRouteImport.update({
   path: '/library',
   getParentRoute: () => rootRouteImport,
 } as any)
+const LoginRoute = LoginRouteImport.update({
+  id: '/login',
+  path: '/login',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const MattersRoute = MattersRouteImport.update({
   id: '/matters',
   path: '/matters',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SignupRoute = SignupRouteImport.update({
+  id: '/signup',
+  path: '/signup',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiChatRoute = ApiChatRouteImport.update({
@@ -52,7 +64,9 @@ export interface FileRoutesByFullPath {
   '/chat': typeof ChatRoute
   '/documents': typeof DocumentsRoute
   '/library': typeof LibraryRoute
+  '/login': typeof LoginRoute
   '/matters': typeof MattersRoute
+  '/signup': typeof SignupRoute
   '/api/chat': typeof ApiChatRoute
 }
 export interface FileRoutesByTo {
@@ -60,7 +74,9 @@ export interface FileRoutesByTo {
   '/chat': typeof ChatRoute
   '/documents': typeof DocumentsRoute
   '/library': typeof LibraryRoute
+  '/login': typeof LoginRoute
   '/matters': typeof MattersRoute
+  '/signup': typeof SignupRoute
   '/api/chat': typeof ApiChatRoute
 }
 export interface FileRoutesById {
@@ -69,22 +85,41 @@ export interface FileRoutesById {
   '/chat': typeof ChatRoute
   '/documents': typeof DocumentsRoute
   '/library': typeof LibraryRoute
+  '/login': typeof LoginRoute
   '/matters': typeof MattersRoute
+  '/signup': typeof SignupRoute
   '/api/chat': typeof ApiChatRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
-    '/' | '/chat' | '/documents' | '/library' | '/matters' | '/api/chat'
+    | '/'
+    | '/chat'
+    | '/documents'
+    | '/library'
+    | '/login'
+    | '/matters'
+    | '/signup'
+    | '/api/chat'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/chat' | '/documents' | '/library' | '/matters' | '/api/chat'
+  to:
+    | '/'
+    | '/chat'
+    | '/documents'
+    | '/library'
+    | '/login'
+    | '/matters'
+    | '/signup'
+    | '/api/chat'
   id:
     | '__root__'
     | '/'
     | '/chat'
     | '/documents'
     | '/library'
+    | '/login'
     | '/matters'
+    | '/signup'
     | '/api/chat'
   fileRoutesById: FileRoutesById
 }
@@ -93,7 +128,9 @@ export interface RootRouteChildren {
   ChatRoute: typeof ChatRoute
   DocumentsRoute: typeof DocumentsRoute
   LibraryRoute: typeof LibraryRoute
+  LoginRoute: typeof LoginRoute
   MattersRoute: typeof MattersRoute
+  SignupRoute: typeof SignupRoute
   ApiChatRoute: typeof ApiChatRoute
 }
 
@@ -127,11 +164,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof LibraryRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/login': {
+      id: '/login'
+      path: '/login'
+      fullPath: '/login'
+      preLoaderRoute: typeof LoginRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/matters': {
       id: '/matters'
       path: '/matters'
       fullPath: '/matters'
       preLoaderRoute: typeof MattersRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/signup': {
+      id: '/signup'
+      path: '/signup'
+      fullPath: '/signup'
+      preLoaderRoute: typeof SignupRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/chat': {
@@ -149,7 +200,9 @@ const rootRouteChildren: RootRouteChildren = {
   ChatRoute: ChatRoute,
   DocumentsRoute: DocumentsRoute,
   LibraryRoute: LibraryRoute,
+  LoginRoute: LoginRoute,
   MattersRoute: MattersRoute,
+  SignupRoute: SignupRoute,
   ApiChatRoute: ApiChatRoute,
 }
 export const routeTree = rootRouteImport
