@@ -9,15 +9,32 @@ export type Matter = {
   createdAt: string;
 };
 
+const DEMO_MATTERS_KEY = "lexai.demo_matters";
+
+function readDemoMatters(): Matter[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(DEMO_MATTERS_KEY);
+    return raw ? (JSON.parse(raw) as Matter[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeDemoMatters(items: Matter[]): void {
+  if (typeof window === "undefined") return;
+  window.localStorage.setItem(DEMO_MATTERS_KEY, JSON.stringify(items));
+}
+
 /**
- * Client-side authenticated Supabase queries protected by RLS (auth.uid() = user_id).
- * No service role key is needed in the browser.
+ * Authenticated users read/write Supabase `matters` under RLS (`auth.uid() = user_id`).
+ * Demo Account users fall back cleanly to local browser storage.
  */
 export async function listMatters(_input?: { data?: { sessionId?: string } }): Promise<Matter[]> {
   const {
     data: { user },
   } = await supabase.auth.getUser();
-  if (!user) return [];
+  if (!user) return readDemoMatters();
 
   const { data: rows, error } = await supabase
     .from("matters")
@@ -51,7 +68,34 @@ export async function saveMatter({
   const {
     data: { user },
   } = await supabase.auth.getUser();
-  if (!user) throw new Error("Please sign in to save case files.");
+  if (!user) {
+    const list = readDemoMatters();
+    if (data.id) {
+      const updated = list.map((m) =>
+        m.id === data.id
+          ? {
+              ...m,
+              title: data.title,
+              category: data.category ?? null,
+              description: data.description ?? null,
+              notes: data.notes ?? null,
+            }
+          : m,
+      );
+      writeDemoMatters(updated);
+      return { id: data.id };
+    }
+    const newItem: Matter = {
+      id: crypto.randomUUID(),
+      title: data.title,
+      category: data.category ?? null,
+      description: data.description ?? null,
+      notes: data.notes ?? null,
+      createdAt: new Date().toISOString(),
+    };
+    writeDemoMatters([newItem, ...list]);
+    return { id: newItem.id };
+  }
 
   const payload = {
     user_id: user.id,
@@ -85,7 +129,10 @@ export async function deleteMatter({
   const {
     data: { user },
   } = await supabase.auth.getUser();
-  if (!user) throw new Error("Please sign in to delete case files.");
+  if (!user) {
+    writeDemoMatters(readDemoMatters().filter((m) => m.id !== data.id));
+    return { ok: true };
+  }
 
   const { error } = await supabase
     .from("matters")

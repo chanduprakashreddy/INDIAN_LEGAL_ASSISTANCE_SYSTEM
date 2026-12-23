@@ -252,7 +252,8 @@ function MattersPage() {
           {!user && (
             <div className="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-brass/45 bg-brass/10 p-4">
               <p className="text-sm text-foreground">
-                Sign in to save private case files securely in your Supabase account.
+                Demo mode saves case files in this browser. Sign in to sync them to your Supabase
+                account.
               </p>
               <Button size="sm" className="rounded-lg" onClick={() => setAuthModalOpen(true)}>
                 Sign In / Create Account
@@ -260,7 +261,7 @@ function MattersPage() {
             </div>
           )}
 
-          {mattersQuery.data?.length === 0 && !form && user && (
+          {mattersQuery.data?.length === 0 && !form && (
             <div className="mt-10 rounded-2xl border border-dashed border-brass/40 bg-card/70 p-12 text-center">
               <Briefcase className="mx-auto size-9 text-brass-foreground/80 dark:text-brass" />
               <h2 className="mt-3 font-serif text-lg font-semibold text-foreground">

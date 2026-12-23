@@ -3,17 +3,21 @@ import {
   Outlet,
   Link,
   createRootRouteWithContext,
+  useNavigate,
   useRouter,
+  useRouterState,
   HeadContent,
   Scripts,
 } from "@tanstack/react-router";
+import { Loader2 } from "lucide-react";
 import { useEffect, type ReactNode } from "react";
 
 import appCss from "../styles.css?url";
 import { reportLovableError } from "../lib/lovable-error-reporting";
 import { AuthDialog } from "@/components/auth-dialog";
-import { AuthProvider } from "@/components/auth-provider";
+import { AuthProvider, useAuth } from "@/components/auth-provider";
 import { LanguageProvider } from "@/components/language-provider";
+import { LexAiCrest } from "@/components/lexai-brand";
 import { Toaster } from "@/components/ui/sonner";
 
 function NotFoundComponent() {
@@ -128,6 +132,36 @@ function RootShell({ children }: { children: ReactNode }) {
   );
 }
 
+function AuthGate({ children }: { children: ReactNode }) {
+  const { isAuthenticated, loading } = useAuth();
+  const navigate = useNavigate();
+  const pathname = useRouterState({ select: (s) => s.location.pathname });
+  const isAuthRoute = pathname === "/login" || pathname === "/signup";
+
+  useEffect(() => {
+    if (loading) return;
+    if (!isAuthenticated && !isAuthRoute) {
+      void navigate({ to: "/login", replace: true });
+    } else if (isAuthenticated && isAuthRoute) {
+      void navigate({ to: "/", replace: true });
+    }
+  }, [isAuthRoute, isAuthenticated, loading, navigate]);
+
+  if (!isAuthRoute && (loading || !isAuthenticated)) {
+    return (
+      <div className="chamber-surface flex min-h-screen flex-col items-center justify-center gap-3 text-[#F5F2EB]">
+        <LexAiCrest className="size-12 rounded-xl" />
+        <div className="flex items-center gap-2 text-xs text-[#A9B8C9]">
+          <Loader2 className="size-3.5 animate-spin text-[#C5A46D]" />
+          <span>Loading LexAI…</span>
+        </div>
+      </div>
+    );
+  }
+
+  return <>{children}</>;
+}
+
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
 
@@ -136,7 +170,9 @@ function RootComponent() {
       <AuthProvider>
         <LanguageProvider>
           {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
-          <Outlet />
+          <AuthGate>
+            <Outlet />
+          </AuthGate>
           <AuthDialog />
           <Toaster />
         </LanguageProvider>
