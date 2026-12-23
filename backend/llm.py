@@ -9,6 +9,7 @@ Includes:
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import os
@@ -100,69 +101,178 @@ def _build_gemini_contents(messages: list[dict]) -> tuple[str | None, list[dict]
     return system_instruction, gemini_contents
 
 
+_last_stream_stats: dict = {}
+
+
+def _looks_incomplete(text: str, finish_reason: str | None) -> bool:
+    """Detect token-limit truncation or mid-sentence cutoffs without false positives."""
+    s = (text or "").rstrip()
+    if len(s) < 40:
+        return finish_reason == "MAX_TOKENS"
+    if finish_reason == "MAX_TOKENS":
+        return True
+    valid_endings = (".", "!", "?", "।", "॥", ")", "]", "\"", "'", "*", "`", "”", "’", ":")
+    return not s.endswith(valid_endings)
+
+
+def _dedupe_continuation_prefix(existing: str, chunk: str) -> str:
+    """Trim accidental repeated words at boundary between existing output and continuation."""
+    tail = existing[-160:].lstrip()
+    head = chunk.lstrip()
+    max_ov = min(len(tail), len(head), 120)
+    for k in range(max_ov, 14, -1):
+        if tail.endswith(head[:k]):
+            return chunk[len(chunk) - len(head) + k:]
+    return chunk
+
+
 async def stream_answer(messages: list[dict]) -> AsyncGenerator[str, None]:
     """Stream chat completion deltas from Google Gemini API.
 
-    A 429 is returned immediately instead of retrying. Retrying several times
-    within the same one-minute quota window consumes additional requests and
-    makes a single user message look like many requests.
+    Configures explicit thinkingBudget so Gemini 2.5 reasoning does not starve
+    visible multilingual output tokens, detects incomplete/MAX_TOKENS endings,
+    and performs at most one deduplicated continuation turn when needed.
     """
+    global _last_stream_stats
     api_key = _get_api_key()
     system_instruction, gemini_contents = _build_gemini_contents(messages)
-
-    body: dict = {
-        "contents": gemini_contents,
-        "generationConfig": {
-            "temperature": 0.7,
-            "maxOutputTokens": 8192,
-        },
-    }
-
-    if system_instruction:
-        body["system_instruction"] = {"parts": [{"text": system_instruction}]}
+    thinking_budget = int(os.getenv("GEMINI_THINKING_BUDGET", "1024"))
 
     last_quota_error = ""
+    last_transient_error = ""
     for model in _get_candidate_models():
+        gen_cfg: dict = {"temperature": 0.7, "maxOutputTokens": 8192}
+        if "2.5" in model or "3." in model:
+            gen_cfg["thinkingConfig"] = {"thinkingBudget": thinking_budget}
+
+        body: dict = {"contents": gemini_contents, "generationConfig": gen_cfg}
+        if system_instruction:
+            body["system_instruction"] = {"parts": [{"text": system_instruction}]}
+
         url = f"{GOOGLE_API_URL}/models/{model}:streamGenerateContent?alt=sse&key={api_key}"
+        emitted_parts: list[str] = []
+        finish_reason: str | None = None
+        usage: dict = {}
+
         async with httpx.AsyncClient(timeout=120.0) as client:
-            async with client.stream(
-                "POST",
-                url,
-                headers={"Content-Type": "application/json"},
-                json=body,
-            ) as response:
-                if response.status_code == 429:
-                    _quota_exhausted_models.add(model)
-                    last_quota_error = _quota_message(await response.aread())
-                    print(f"[llm] {model} quota exhausted; trying configured fallback.")
-                    continue
-                if response.status_code in (400, 403):
-                    body_text = await response.aread()
-                    raise RuntimeError(f"Google API error: {body_text.decode()[:300]}")
-                if response.status_code >= 400:
-                    body_text = await response.aread()
-                    raise RuntimeError(f"Google API error {response.status_code}: {body_text.decode()[:300]}")
+            stream_started = False
+            for attempt in range(2):
+                async with client.stream(
+                    "POST",
+                    url,
+                    headers={"Content-Type": "application/json"},
+                    json=body,
+                ) as response:
+                    if response.status_code == 429:
+                        _quota_exhausted_models.add(model)
+                        last_quota_error = _quota_message(await response.aread())
+                        print(f"[llm] {model} quota exhausted; trying configured fallback.")
+                        break
+                    if response.status_code in (500, 502, 503, 504):
+                        body_text = (await response.aread()).decode(errors="ignore")[:300]
+                        last_transient_error = f"Google API temporary {response.status_code} on {model}: {body_text}"
+                        if attempt == 0:
+                            await asyncio.sleep(1.5)
+                            continue
+                        print(f"[llm] {model} returned {response.status_code}; trying fallback model.")
+                        break
+                    if response.status_code in (400, 403):
+                        body_text = await response.aread()
+                        raise RuntimeError(f"Google API error: {body_text.decode()[:300]}")
+                    if response.status_code >= 400:
+                        body_text = await response.aread()
+                        raise RuntimeError(f"Google API error {response.status_code}: {body_text.decode()[:300]}")
 
-                async for line in response.aiter_lines():
-                    line = line.strip()
-                    if not line.startswith("data:"):
-                        continue
-                    payload = line[5:].strip()
-                    if payload == "[DONE]" or not payload:
-                        continue
-                    try:
-                        event = json.loads(payload)
-                        candidates = event.get("candidates", [])
-                        if candidates:
-                            parts = candidates[0].get("content", {}).get("parts", [])
-                            for part in parts:
-                                text = part.get("text")
-                                if text:
-                                    yield text
-                    except (json.JSONDecodeError, IndexError, KeyError):
-                        continue
-                return
+                    stream_started = True
+                    async for line in response.aiter_lines():
+                        line = line.strip()
+                        if not line.startswith("data:"):
+                            continue
+                        payload = line[5:].strip()
+                        if payload == "[DONE]" or not payload:
+                            continue
+                        try:
+                            event = json.loads(payload)
+                            if event.get("usageMetadata"):
+                                usage = event["usageMetadata"]
+                            candidates = event.get("candidates", [])
+                            if candidates:
+                                if candidates[0].get("finishReason"):
+                                    finish_reason = candidates[0]["finishReason"]
+                                parts = candidates[0].get("content", {}).get("parts", [])
+                                for part in parts:
+                                    text = part.get("text")
+                                    if text:
+                                        emitted_parts.append(text)
+                                        yield text
+                        except (json.JSONDecodeError, IndexError, KeyError):
+                            continue
+                    break
 
+            if not stream_started:
+                continue
+
+            accumulated = "".join(emitted_parts)
+            continued = False
+            if accumulated and _looks_incomplete(accumulated, finish_reason):
+                continued = True
+                cont_contents = [
+                    *gemini_contents,
+                    {"role": "model", "parts": [{"text": accumulated}]},
+                    {"role": "user", "parts": [{"text": (
+                        "Your previous response stopped before finishing. Continue cleanly from "
+                        "the exact point where it cut off without repeating any heading or earlier point. "
+                        f"Last words:\n...{accumulated[-220:]}"
+                    )}]},
+                ]
+                cont_body: dict = {"contents": cont_contents, "generationConfig": gen_cfg}
+                if system_instruction:
+                    cont_body["system_instruction"] = {"parts": [{"text": system_instruction}]}
+                async with client.stream(
+                    "POST",
+                    url,
+                    headers={"Content-Type": "application/json"},
+                    json=cont_body,
+                ) as cont_resp:
+                    if cont_resp.status_code == 200:
+                        first_chunk = True
+                        async for line in cont_resp.aiter_lines():
+                            line = line.strip()
+                            if not line.startswith("data:"):
+                                continue
+                            payload = line[5:].strip()
+                            if payload == "[DONE]" or not payload:
+                                continue
+                            try:
+                                event = json.loads(payload)
+                                if event.get("usageMetadata"):
+                                    usage = event["usageMetadata"]
+                                cont_cands = event.get("candidates", [])
+                                if cont_cands and cont_cands[0].get("finishReason"):
+                                    finish_reason = cont_cands[0]["finishReason"]
+                                for part in cont_cands[0].get("content", {}).get("parts", []):
+                                    text = part.get("text")
+                                    if text:
+                                        if first_chunk:
+                                            text = _dedupe_continuation_prefix(accumulated, text)
+                                            first_chunk = False
+                                        if text:
+                                            yield text
+                            except (json.JSONDecodeError, IndexError, KeyError):
+                                continue
+
+            _last_stream_stats = {
+                "model": model,
+                "finish_reason": finish_reason,
+                "continued": continued,
+                "prompt_tokens": usage.get("promptTokenCount"),
+                "output_tokens": usage.get("candidatesTokenCount"),
+                "thoughts_tokens": usage.get("thoughtsTokenCount"),
+            }
+            return
+
+    if last_transient_error and not last_quota_error:
+        raise RuntimeError(last_transient_error)
     if not last_quota_error:
         raise RuntimeError("No Gemini model is configured for this request.")
     reset = re.search(r"Please retry in ([^.]+)", last_quota_error)

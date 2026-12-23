@@ -1,0 +1,52 @@
+{
+  "collections": {
+    "constitution": {
+      "chroma_raw": 565,
+      "clean_retained": 293,
+      "duplicates_removed": 272,
+      "mojibake_flagged": 0
+    },
+    "bns": {
+      "chroma_raw": 230,
+      "clean_retained": 136,
+      "duplicates_removed": 94,
+      "mojibake_flagged": 0
+    },
+    "bnss": {
+      "chroma_raw": 242,
+      "clean_retained": 242,
+      "duplicates_removed": 0,
+      "mojibake_flagged": 0
+    },
+    "bsa": {
+      "chroma_raw": 50,
+      "clean_retained": 49,
+      "duplicates_removed": 0,
+      "mojibake_flagged": 0
+    },
+    "central_acts": {
+      "chroma_raw": 1428,
+      "clean_retained": 1386,
+      "duplicates_removed": 42,
+      "mojibake_flagged": 3
+    },
+    "legal_qa": {
+      "chroma_raw": 13922,
+      "clean_retained": 9970,
+      "duplicates_removed": 3952,
+      "mojibake_flagged": 0
+    },
+    "supreme_court": {
+      "chroma_raw": 2911,
+      "clean_retained": 2911,
+      "duplicates_removed": 0,
+      "mojibake_flagged": 0,
+      "historical_bm25_merged": 25597
+    }
+  },
+  "total_raw": 19348,
+  "total_clean": 40584,
+  "duplicates_removed": 4360,
+  "build_time_ms": 28747.2,
+  "exact_act_section_keys": 4803
+}

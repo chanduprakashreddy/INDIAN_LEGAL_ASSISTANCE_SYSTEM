@@ -22,16 +22,16 @@ import type { Citation } from "@/lib/legal";
 export const Route = createFileRoute("/library")({
   head: () => ({
     meta: [
-      { title: "Law library — NyayaSahay" },
+      { title: "Law library — LexAI" },
       {
         name: "description",
         content:
           "Search the indexed Constitution and Indian Acts behind every answer, and add your own chunked legal corpus.",
       },
-      { property: "og:title", content: "Law library — NyayaSahay" },
+      { property: "og:title", content: "Law library — LexAI" },
       {
         property: "og:description",
-        content: "Search the statutory passages that ground NyayaSahay's answers.",
+        content: "Search the statutory passages that ground LexAI's answers.",
       },
     ],
   }),
@@ -94,15 +94,18 @@ function normaliseChunks(text: string): CorpusChunkInput[] {
     const content = pickString(row, ["content", "text", "chunk", "page_content", "body"]);
     if (!content || content.length < 20) return;
 
-    const yearRaw = pickString(row, ["actYear", "act_year", "year"]) ?? pickString(metadata, ["actYear", "act_year", "year"]);
+    const yearRaw =
+      pickString(row, ["actYear", "act_year", "year"]) ??
+      pickString(metadata, ["actYear", "act_year", "year"]);
     const year = yearRaw ? Number(yearRaw.match(/\d{4}/)?.[0]) : NaN;
     const embedding = Array.isArray(row["embedding"])
-      ? (row["embedding"] as unknown[]).filter((value): value is number => typeof value === "number")
+      ? (row["embedding"] as unknown[]).filter(
+          (value): value is number => typeof value === "number",
+        )
       : undefined;
 
     chunks.push({
-      externalId:
-        pickString(row, ["externalId", "external_id", "id", "chunk_id"]) ?? undefined,
+      externalId: pickString(row, ["externalId", "external_id", "id", "chunk_id"]) ?? undefined,
       actName:
         pickString(row, ["actName", "act_name", "act", "title", "source"]) ??
         pickString(metadata, ["actName", "act_name", "act", "title", "source"]) ??
@@ -111,8 +114,7 @@ function normaliseChunks(text: string): CorpusChunkInput[] {
       section:
         pickString(row, ["section", "section_number", "sec"]) ??
         pickString(metadata, ["section", "section_number", "sec"]),
-      chapter:
-        pickString(row, ["chapter", "part"]) ?? pickString(metadata, ["chapter", "part"]),
+      chapter: pickString(row, ["chapter", "part"]) ?? pickString(metadata, ["chapter", "part"]),
       sourceUrl:
         pickString(row, ["sourceUrl", "source_url", "url"]) ??
         pickString(metadata, ["sourceUrl", "source_url", "url"]),
@@ -225,124 +227,159 @@ function LibraryPage() {
 
   return (
     <AppShell>
-      <div className="mx-auto w-full max-w-7xl px-4 py-8 sm:px-6">
-        <h1 className="text-3xl font-semibold">{t("library.title")}</h1>
-        <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
-          Every answer is drawn from these indexed passages. Search them directly, or add more of
-          your own chunked Acts.
-        </p>
-
-        <div className="mt-8 grid gap-6 lg:grid-cols-[1fr_22rem]">
-          <div className="space-y-6">
-            <Card>
-              <CardHeader>
-                <CardTitle className="font-serif text-base">Search the statutes</CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                <form
-                  className="flex gap-2"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    if (query.trim().length > 1) search.mutate();
-                  }}
-                >
-                  <Input
-                    value={query}
-                    onChange={(event) => setQuery(event.target.value)}
-                    placeholder="Maintenance of parents, anticipatory bail, tenant eviction notice…"
-                  />
-                  <Button type="submit" disabled={search.isPending || query.trim().length < 2}>
-                    {search.isPending ? (
-                      <Loader2 className="size-4 animate-spin" />
-                    ) : (
-                      <Search className="size-4" />
-                    )}
-                  </Button>
-                </form>
-
-                <div className="space-y-3">
-                  {(results ?? []).map((citation) => (
-                    <article key={citation.index} className="rounded-md border border-border p-3">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h2 className="font-serif text-sm font-semibold">
-                          {citation.actName}
-                          {citation.year ? `, ${citation.year}` : ""}
-                        </h2>
-                        {citation.section && (
-                          <Badge variant="secondary" className="text-[11px]">
-                            Section {citation.section}
-                          </Badge>
-                        )}
-                        <Badge variant="outline" className="text-[11px]">
-                          {citation.origin === "corpus" ? "Indexed corpus" : "India Code"}
-                        </Badge>
-                      </div>
-                      <p className="mt-2 whitespace-pre-wrap text-xs leading-relaxed text-foreground/80">
-                        {citation.excerpt}
-                      </p>
-                      {citation.sourceUrl && (
-                        <a
-                          href={citation.sourceUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="mt-2 inline-block text-xs text-primary hover:underline"
-                        >
-                          Open source
-                        </a>
-                      )}
-                    </article>
-                  ))}
-                  {results?.length === 0 && (
-                    <p className="text-sm text-muted-foreground">
-                      Nothing matched. Try different words, or import more of your corpus.
-                    </p>
-                  )}
-                </div>
-              </CardContent>
-            </Card>
+      <div className="paper min-h-full">
+        <div className="mx-auto w-full max-w-7xl px-4 py-8 sm:px-6">
+          <div className="rounded-2xl border border-border bg-card/95 p-6 shadow-xs">
+            <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-brass-foreground dark:text-brass">
+              Statutory &amp; Precedent Repository
+            </p>
+            <h1 className="mt-1 text-3xl font-semibold text-foreground">{t("library.title")}</h1>
+            <p className="mt-1.5 max-w-2xl text-sm text-muted-foreground">
+              Every legal answer is grounded in indexed statutory passages. Search the Constitution,
+              Acts, and judgments directly, or import your own chunked corpus.
+            </p>
           </div>
 
-          <div className="space-y-6">
-            <Card>
-              <CardHeader>
-                <CardTitle className="font-serif text-base">What is indexed</CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-3 text-sm">
-                {statsQuery.isLoading ? (
-                  <p className="text-muted-foreground">{t("common.loading")}</p>
-                ) : (
-                  <>
-                    <div className="flex items-center gap-2">
-                      <Database className="size-4 text-primary" />
-                      <span className="font-medium">
-                        {statsQuery.data?.total.toLocaleString("en-IN") ?? 0} passages
-                      </span>
-                      <span className="text-xs text-muted-foreground">
-                        ({statsQuery.data?.embedded.toLocaleString("en-IN") ?? 0} searchable)
-                      </span>
-                    </div>
-                    <p className="text-xs text-muted-foreground">
-                      {statsQuery.data?.actCount ?? 0} distinct sources
-                    </p>
-                    <div className="flex flex-wrap gap-1">
-                      {(statsQuery.data?.acts ?? []).slice(0, 24).map((act) => (
-                        <Badge key={act} variant="secondary" className="text-[11px] font-normal">
-                          {act}
-                        </Badge>
-                      ))}
-                    </div>
-                    {statsQuery.data?.total === 0 && (
-                      <p className="text-xs text-muted-foreground">
-                        The library is empty. Import your chunked Acts below — until then answers
-                        fall back to the India Code register and general guidance.
+          <div className="mt-8 grid gap-6 lg:grid-cols-[1fr_23rem]">
+            <div className="space-y-6">
+              <Card className="border-border/90 bg-card shadow-2xs">
+                <CardHeader className="border-b border-border/70 pb-4">
+                  <CardTitle className="font-serif text-lg">Search the statutes</CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-4 pt-5">
+                  <form
+                    className="flex gap-2"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      if (query.trim().length > 1) search.mutate();
+                    }}
+                  >
+                    <Input
+                      value={query}
+                      onChange={(event) => setQuery(event.target.value)}
+                      placeholder="Maintenance of parents, anticipatory bail, tenant eviction notice…"
+                      className="h-10 rounded-xl"
+                    />
+                    <Button
+                      type="submit"
+                      className="h-10 rounded-xl px-4"
+                      disabled={search.isPending || query.trim().length < 2}
+                    >
+                      {search.isPending ? (
+                        <Loader2 className="size-4 animate-spin" />
+                      ) : (
+                        <Search className="size-4" />
+                      )}
+                    </Button>
+                  </form>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] text-muted-foreground">Quick lookup:</span>
+                    {[
+                      "Article 21 liberty",
+                      "BNS 103 murder",
+                      "BNSS 482 bail",
+                      "Contract Act 10",
+                    ].map((term) => (
+                      <button
+                        key={term}
+                        type="button"
+                        onClick={() => setQuery(term)}
+                        className="rounded-full border border-border bg-secondary/60 px-2.5 py-0.5 text-[11px] font-medium text-foreground transition-colors hover:border-brass/60 hover:bg-brass/15"
+                      >
+                        {term}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="space-y-3">
+                    {(results ?? []).map((citation) => (
+                      <article
+                        key={citation.index}
+                        className="rounded-xl border border-border border-l-2 border-l-brass bg-background/60 p-4 transition-colors hover:bg-card"
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h2 className="font-serif text-sm font-semibold text-foreground">
+                            {citation.actName}
+                            {citation.year ? `, ${citation.year}` : ""}
+                          </h2>
+                          {citation.section && (
+                            <Badge variant="secondary" className="font-mono text-[10.5px]">
+                              Section {citation.section}
+                            </Badge>
+                          )}
+                          <Badge variant="outline" className="text-[10.5px]">
+                            {citation.origin === "corpus" ? "Indexed corpus" : "India Code"}
+                          </Badge>
+                        </div>
+                        <p className="mt-2 whitespace-pre-wrap text-xs leading-relaxed text-foreground/85">
+                          {citation.excerpt}
+                        </p>
+                        {citation.sourceUrl && (
+                          <a
+                            href={citation.sourceUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="mt-2 inline-block text-xs font-medium text-primary hover:underline dark:text-brass"
+                          >
+                            Open source
+                          </a>
+                        )}
+                      </article>
+                    ))}
+                    {results?.length === 0 && (
+                      <p className="rounded-lg border border-dashed border-border p-4 text-sm text-muted-foreground">
+                        Nothing matched that query. Try broader legal terms or import more statutory
+                        chunks.
                       </p>
                     )}
-                  </>
-                )}
-              </CardContent>
-            </Card>
+                  </div>
+                </CardContent>
+              </Card>
+            </div>
 
-            <ImportPanel />
+            <div className="space-y-6">
+              <Card className="border-border/90 bg-card shadow-2xs">
+                <CardHeader className="border-b border-border/70 pb-4">
+                  <CardTitle className="font-serif text-lg">What is indexed</CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-3 pt-5 text-sm">
+                  {statsQuery.isLoading ? (
+                    <p className="text-muted-foreground">{t("common.loading")}</p>
+                  ) : (
+                    <>
+                      <div className="flex items-center gap-2 rounded-lg border border-brass/30 bg-brass/10 px-3 py-2.5">
+                        <Database className="size-4 text-brass-foreground dark:text-brass" />
+                        <span className="font-semibold text-foreground">
+                          {statsQuery.data?.total.toLocaleString("en-IN") ?? 0} passages
+                        </span>
+                        <span className="text-xs text-muted-foreground">
+                          ({statsQuery.data?.embedded.toLocaleString("en-IN") ?? 0} searchable)
+                        </span>
+                      </div>
+                      <p className="text-xs text-muted-foreground">
+                        {statsQuery.data?.actCount ?? 0} distinct statutory sources indexed
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {(statsQuery.data?.acts ?? []).slice(0, 24).map((act) => (
+                          <Badge key={act} variant="secondary" className="text-[11px] font-normal">
+                            {act}
+                          </Badge>
+                        ))}
+                      </div>
+                      {statsQuery.data?.total === 0 && (
+                        <p className="text-xs text-muted-foreground">
+                          The library is empty. Import your chunked Acts below — until then answers
+                          fall back to the India Code register and general guidance.
+                        </p>
+                      )}
+                    </>
+                  )}
+                </CardContent>
+              </Card>
+
+              <ImportPanel />
+            </div>
           </div>
         </div>
       </div>

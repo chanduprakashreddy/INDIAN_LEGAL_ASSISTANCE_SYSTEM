@@ -16,12 +16,13 @@ Run with:  python main.py
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 import json
 import os
 import traceback
 import uuid
 from pathlib import Path
-from typing import AsyncGenerator
+from typing import AsyncGenerator, Optional
 
 from dotenv import load_dotenv
 
@@ -31,12 +32,14 @@ load_dotenv(os.path.join(os.path.dirname(__file__), ".env"), override=True)
 import sys
 sys.path.append(os.path.dirname(__file__))
 
-from fastapi import FastAPI, File, Form, Query, UploadFile
+from fastapi import FastAPI, File, Form, Header, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
+import supabase_store
 from database import (
     add_message,
+    count_local_threads,
     delete_thread,
     get_document,
     get_history,
@@ -47,6 +50,7 @@ from database import (
     init_db,
     list_session_documents,
     list_threads,
+    migrate_local_sqlite_to_supabase,
     save_uploaded_document,
     update_document_analysis,
     update_thread_title,
@@ -73,7 +77,7 @@ from models import (
     DocumentFollowupRequest,
 )
 from prompts import document_generate_prompt, legal_system_prompt
-from retrieval import retrieve_context
+from retrieval import preload_indexes, retrieve_context, validate_and_prune_citations
 from document_analyzer import analyze_document_deep
 from document_shared import answer_grounded_followup
 from document_enhancement import (
@@ -98,22 +102,8 @@ ENHANCED_DIR.mkdir(parents=True, exist_ok=True)
 
 # ── App setup ────────────────────────────────────────────────────
 
-app = FastAPI(
-    title="Legal Advisory System — Backend",
-    description="Python FastAPI backend with ChromaDB + BM25 hybrid RAG for Indian law",
-    version="2.0.0",
-)
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-
-@app.on_event("startup")
-def startup():
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
     init_db()
     api_key = os.getenv("GOOGLE_API_KEY", "").strip()
     if not api_key or api_key == "paste-your-google-api-key-here":
@@ -126,7 +116,25 @@ def startup():
         print(f"[server] Google API key loaded (ends with ...{api_key[-6:]})")
     print(f"[server] Upload directory: {UPLOAD_DIR}")
     print("[server] SQLite database initialized")
+    pre = preload_indexes()
+    print(f"[server] RAG indexes preloaded in {pre['total_ms']}ms")
     print("[server] Backend ready at http://localhost:" + str(os.getenv("PORT", "8000")))
+    yield
+
+
+app = FastAPI(
+    title="Legal Advisory System — Backend",
+    description="Python FastAPI backend with RAG-v2 O(1) Act+Section Lookup + BM25 for Indian law",
+    version="2.1.0",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 # ── Chat endpoint (SSE streaming) ────────────────────────────────
@@ -175,12 +183,35 @@ def _build_document_context(thread_id: str) -> str:
     return "\n---\n".join(parts)
 
 
+def _effective_session_id(session_id: str, authorization: Optional[str]) -> str:
+    """Resolve authenticated Supabase user.id when a valid Bearer JWT is supplied."""
+    user = supabase_store.verify_access_token(authorization)
+    if user and user.get("id"):
+        return str(user["id"])
+    return session_id
+
+
+@app.get("/api/auth/local-chats-count")
+async def local_chats_count():
+    return {"localThreads": count_local_threads()}
+
+
+@app.post("/api/auth/migrate-local-chats")
+async def migrate_local_chats(authorization: Optional[str] = Header(default=None)):
+    user = supabase_store.verify_access_token(authorization)
+    if not user:
+        return JSONResponse(status_code=401, content={"error": "Sign in required to restore chats."})
+    result = migrate_local_sqlite_to_supabase(str(user["id"]))
+    return {"ok": True, **result}
+
+
 @app.post("/api/chat")
-async def chat_endpoint(req: ChatRequest):
+async def chat_endpoint(req: ChatRequest, authorization: Optional[str] = Header(default=None)):
     """SSE streaming chat — with intelligent query classification and document context."""
+    effective_sid = _effective_session_id(req.sessionId, authorization)
 
     thread_id = get_or_create_thread(
-        session_id=req.sessionId,
+        session_id=effective_sid,
         thread_id=req.threadId,
         matter_id=req.matterId,
         language=req.language,
@@ -245,6 +276,8 @@ async def chat_endpoint(req: ChatRequest):
                         context=retrieval.context,
                         query_type=query_type,
                         document_context=doc_context if doc_context else None,
+                        retrieval_status=retrieval.retrievalStatus,
+                        status_note=retrieval.statusNote,
                     ),
                 },
                 *history,
@@ -256,9 +289,11 @@ async def chat_endpoint(req: ChatRequest):
                 answer += delta
                 yield _sse_frame({"type": "delta", "text": delta})
 
-            # The model is instructed to cite its sources, but adding a compact
-            # reference list makes the citation trail dependable in every chat.
-            citation_footer = _append_citation_footer(answer, retrieval.citations)
+            # Validate citations against what the model actually used & retrieved
+            valid_citations = validate_and_prune_citations(
+                answer, retrieval.citations, retrieval.retrievalStatus
+            )
+            citation_footer = _append_citation_footer(answer, valid_citations)
             if citation_footer != answer:
                 footer_delta = citation_footer[len(answer):]
                 answer = citation_footer
@@ -271,8 +306,8 @@ async def chat_endpoint(req: ChatRequest):
                 thread_id=thread_id,
                 role="assistant",
                 content=answer,
-                citations=[c.model_dump() for c in retrieval.citations],
-                grounding=retrieval.grounding,
+                citations=[c.model_dump() for c in valid_citations],
+                grounding=retrieval.grounding if valid_citations else "none",
             )
 
             # Step 6: Give new threads a local title. A title is convenience
@@ -311,8 +346,10 @@ async def upload_file(
     file: UploadFile = File(...),
     sessionId: str = Form(...),
     threadId: str = Form(default=""),
+    authorization: Optional[str] = Header(default=None),
 ):
     """Upload a document (image, PDF) and store it locally."""
+    effective_sid = _effective_session_id(sessionId, authorization)
     if not file.filename:
         return JSONResponse(status_code=400, content={"error": "No file provided"})
 
@@ -350,7 +387,7 @@ async def upload_file(
 
     # Save record in database
     doc_id = save_uploaded_document(
-        session_id=sessionId,
+        session_id=effective_sid,
         filename=file.filename,
         stored_path=str(stored_path),
         mime_type=content_type,
@@ -476,9 +513,12 @@ async def generate_document_endpoint(req: DocumentGenerateRequest):
 
 
 @app.get("/api/documents")
-async def list_documents(sessionId: str = Query(..., min_length=1)):
+async def list_documents(
+    sessionId: str = Query(..., min_length=1),
+    authorization: Optional[str] = Header(default=None),
+):
     """List all uploaded documents for a session."""
-    docs = list_session_documents(sessionId)
+    docs = list_session_documents(_effective_session_id(sessionId, authorization))
     return docs
 
 
@@ -498,14 +538,21 @@ async def serve_upload(filename: str):
 
 
 @app.get("/api/threads")
-async def get_threads(sessionId: str = Query(..., min_length=1)):
-    threads = list_threads(sessionId)
+async def get_threads(
+    sessionId: str = Query(..., min_length=1),
+    authorization: Optional[str] = Header(default=None),
+):
+    threads = list_threads(_effective_session_id(sessionId, authorization))
     return [t.model_dump() for t in threads]
 
 
 @app.get("/api/threads/{thread_id}")
-async def get_thread_endpoint(thread_id: str, sessionId: str = Query(..., min_length=1)):
-    result = get_thread(sessionId, thread_id)
+async def get_thread_endpoint(
+    thread_id: str,
+    sessionId: str = Query(..., min_length=1),
+    authorization: Optional[str] = Header(default=None),
+):
+    result = get_thread(_effective_session_id(sessionId, authorization), thread_id)
     if not result:
         return JSONResponse(status_code=404, content={"error": "Thread not found"})
     return {
@@ -515,8 +562,12 @@ async def get_thread_endpoint(thread_id: str, sessionId: str = Query(..., min_le
 
 
 @app.delete("/api/threads/{thread_id}")
-async def delete_thread_endpoint(thread_id: str, sessionId: str = Query(..., min_length=1)):
-    deleted = delete_thread(sessionId, thread_id)
+async def delete_thread_endpoint(
+    thread_id: str,
+    sessionId: str = Query(..., min_length=1),
+    authorization: Optional[str] = Header(default=None),
+):
+    deleted = delete_thread(_effective_session_id(sessionId, authorization), thread_id)
     return {"ok": deleted}
 
 

@@ -2,28 +2,39 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import {
   BookMarked,
+  BookOpen,
+  Briefcase,
   Check,
+  ClipboardList,
   Copy,
   Download,
   ExternalLink,
   FileDown,
+  FileSignature,
   FileText,
+  GitCompare,
   History,
   Loader2,
   MoreVertical,
   Paperclip,
   Plus,
+  RefreshCw,
+  Scale,
+  Search,
   SendHorizontal,
+  ShieldCheck,
   Sparkles,
   Trash2,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { z } from "zod";
 
 import { AppShell, LanguagePicker } from "@/components/app-shell";
+import { useAuth } from "@/components/auth-provider";
 import { useLanguage } from "@/components/language-provider";
+import { LexAiCrest } from "@/components/lexai-brand";
 import { MarkdownText } from "@/components/markdown-text";
 import {
   AlertDialog,
@@ -41,9 +52,9 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Textarea } from "@/components/ui/textarea";
@@ -53,7 +64,8 @@ import type { Citation, Grounding } from "@/lib/legal";
 import { listMatters } from "@/lib/matters.functions";
 import { cn } from "@/lib/utils";
 
-const BACKEND_URL = (import.meta.env["VITE_BACKEND_URL"] as string | undefined) || "http://localhost:8000";
+const BACKEND_URL =
+  (import.meta.env["VITE_BACKEND_URL"] as string | undefined) || "http://localhost:8000";
 
 const searchSchema = z.object({
   thread: z.string().uuid().optional(),
@@ -64,13 +76,13 @@ export const Route = createFileRoute("/chat")({
   validateSearch: (search) => searchSchema.parse(search),
   head: () => ({
     meta: [
-      { title: "Consult — NyayaSahay" },
+      { title: "Consult — LexAI" },
       {
         name: "description",
         content:
           "Ask questions about Indian law and your own case, upload documents for analysis, and get answers cited to the exact Act and section.",
       },
-      { property: "og:title", content: "Consult — NyayaSahay" },
+      { property: "og:title", content: "Consult — LexAI" },
       {
         property: "og:description",
         content: "A continuous legal consultation grounded in Indian statutes, in your language.",
@@ -90,22 +102,48 @@ type LiveTurn = {
 };
 
 const GROUNDING_LABEL: Record<Grounding, string> = {
-  corpus: "From indexed Acts",
-  indiacode: "From the India Code register",
-  webscrape: "From legal websites",
-  none: "General guidance",
+  corpus: "Verified from Indian Statutes",
+  indiacode: "India Code Register",
+  webscrape: "Legal Web Sources",
+  none: "General Guidance",
 };
 
-const QUERY_TYPE_LABEL: Record<string, string> = {
-  personal_case: "⚖️ Personal Case Assistance",
-  general_legal: "📖 General Legal Information",
-  document_generate: "📄 Document Generation",
-  document_enhance: "✨ Document Enhancement",
-  document_restore: "🔄 Document Restoration",
-  document_authenticity: "🛡️ Authenticity Check",
-  document_compare: "🔀 Document Comparison",
-  document_summarize: "📋 Document Summary",
+const QUERY_TYPE_META: Record<string, { label: string; icon: typeof Scale }> = {
+  personal_case: { label: "Personal Case Guidance", icon: Scale },
+  general_legal: { label: "Statutory Research", icon: BookOpen },
+  document_generate: { label: "Legal Draft", icon: FileSignature },
+  document_enhance: { label: "Document Enhancement", icon: Sparkles },
+  document_restore: { label: "Document Restoration", icon: RefreshCw },
+  document_authenticity: { label: "Authenticity Assessment", icon: ShieldCheck },
+  document_compare: { label: "Document Comparison", icon: GitCompare },
+  document_summarize: { label: "Document Summary", icon: ClipboardList },
 };
+
+const STARTER_PROMPTS = [
+  {
+    tag: "Constitutional Law",
+    title: "Right to Life & Personal Liberty",
+    prompt:
+      "What does Article 21 of the Constitution of India guarantee regarding life and personal liberty?",
+  },
+  {
+    tag: "BNS, 2023",
+    title: "Arrest Without Warrant Rules",
+    prompt: "When can a police officer arrest a person without a warrant under Section 35 of BNSS?",
+  },
+  {
+    tag: "Contract & Civil",
+    title: "Valid Contract Essentials",
+    prompt:
+      "What makes an agreement a valid enforceable contract under Section 10 of the Indian Contract Act, 1872?",
+  },
+  {
+    tag: "Drafting",
+    title: "Draft Security Deposit Notice",
+    prompt:
+      "Draft a formal legal notice to a landlord for non-return of my residential security deposit.",
+  },
+];
 
 type PendingFile = {
   file: File;
@@ -126,7 +164,11 @@ function extractDocumentTitle(content: string): string {
   for (const line of lines) {
     const clean = line.replace(/^[#*\s\-_:]+|[#*\s\-_:]+$/g, "").trim();
     if (clean.length > 3 && clean.length < 80) {
-      if (/(notice|affidavit|agreement|application|petition|complaint|deed|letter|memorandum)/i.test(clean)) {
+      if (
+        /(notice|affidavit|agreement|application|petition|complaint|deed|letter|memorandum)/i.test(
+          clean,
+        )
+      ) {
         return clean;
       }
     }
@@ -138,31 +180,68 @@ function ChatPage() {
   const { thread: threadParam, matter: matterParam } = Route.useSearch();
   const navigate = useNavigate({ from: Route.fullPath });
   const sessionId = useSessionId();
+  const { user, accessToken, setAuthModalOpen } = useAuth();
   const { language, t } = useLanguage();
   const queryClient = useQueryClient();
 
   const [draft, setDraft] = useState("");
   const [live, setLive] = useState<LiveTurn[]>([]);
   const [streaming, setStreaming] = useState(false);
+  const [historyFilter, setHistoryFilter] = useState("");
   const [sourcePanel, setSourcePanel] = useState<{ citations: Citation[]; focus?: number } | null>(
     null,
   );
   const [pendingFiles, setPendingFiles] = useState<PendingFile[]>([]);
   const [uploading, setUploading] = useState(false);
-  const [downloadingState, setDownloadingState] = useState<{ index: number; type: "pdf" | "docx" } | null>(null);
+  const [downloadingState, setDownloadingState] = useState<{
+    index: number;
+    type: "pdf" | "docx";
+  } | null>(null);
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
   const [mobileHistoryOpen, setMobileHistoryOpen] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState<{ id: string; title: string } | null>(null);
   const [deleteAllConfirm, setDeleteAllConfirm] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
   const scrollAreaRef = useRef<HTMLDivElement>(null);
   const userScrolledUp = useRef(false);
 
   const threadsQuery = useQuery({
-    queryKey: ["threads", sessionId],
-    queryFn: () => listThreads({ data: { sessionId } }),
+    queryKey: ["threads", sessionId, Boolean(accessToken)],
+    queryFn: () => listThreads({ data: { sessionId, accessToken } }),
     enabled: Boolean(sessionId),
+  });
+
+  const localChatsQuery = useQuery({
+    queryKey: ["local-chats-count", user?.id],
+    queryFn: async () => {
+      const r = await fetch(`${BACKEND_URL}/api/auth/local-chats-count`);
+      if (!r.ok) return { localThreads: 0 };
+      return (await r.json()) as { localThreads: number };
+    },
+    enabled: Boolean(user && accessToken),
+  });
+
+  const restoreLocalChats = useMutation({
+    mutationFn: async () => {
+      const r = await fetch(`${BACKEND_URL}/api/auth/migrate-local-chats`, {
+        method: "POST",
+        headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
+      });
+      if (!r.ok) throw new Error("Could not restore local chats.");
+      return (await r.json()) as { migratedThreads: number; migratedMessages: number };
+    },
+    onSuccess: (res) => {
+      void queryClient.invalidateQueries({ queryKey: ["threads"] });
+      void queryClient.invalidateQueries({ queryKey: ["local-chats-count"] });
+      if (res.migratedThreads > 0) {
+        toast.success(`Restored ${res.migratedThreads} previous consultation(s) to your account.`);
+      } else {
+        toast.info("All previous consultations are already synced to your account.");
+      }
+    },
+    onError: (err) => toast.error(err instanceof Error ? err.message : "Could not restore chats."),
   });
 
   const mattersQuery = useQuery({
@@ -172,13 +251,20 @@ function ChatPage() {
   });
 
   const threadQuery = useQuery({
-    queryKey: ["thread", sessionId, threadParam],
-    queryFn: () => getThread({ data: { sessionId, threadId: threadParam! } }),
+    queryKey: ["thread", sessionId, threadParam, Boolean(accessToken)],
+    queryFn: () => getThread({ data: { sessionId, threadId: threadParam!, accessToken } }),
     enabled: Boolean(sessionId && threadParam),
   });
 
+  const filteredThreads = useMemo(() => {
+    const rows = threadsQuery.data ?? [];
+    const q = historyFilter.trim().toLowerCase();
+    if (!q) return rows;
+    return rows.filter((entry) => entry.title.toLowerCase().includes(q));
+  }, [historyFilter, threadsQuery.data]);
+
   const removeThread = useMutation({
-    mutationFn: (threadId: string) => deleteThread({ data: { sessionId, threadId } }),
+    mutationFn: (threadId: string) => deleteThread({ data: { sessionId, threadId, accessToken } }),
     onSuccess: (_result, threadId) => {
       void queryClient.invalidateQueries({ queryKey: ["threads", sessionId] });
       if (threadId === threadParam) {
@@ -194,7 +280,7 @@ function ChatPage() {
     mutationFn: async () => {
       const threads = threadsQuery.data ?? [];
       for (const thread of threads) {
-        await deleteThread({ data: { sessionId, threadId: thread.id } });
+        await deleteThread({ data: { sessionId, threadId: thread.id, accessToken } });
       }
     },
     onSuccess: () => {
@@ -221,21 +307,24 @@ function ChatPage() {
     ...live,
   ];
 
+  const lastLiveContent = live[live.length - 1]?.content;
+
   // Smart auto-scroll: only scroll if user is near the bottom
   useEffect(() => {
     if (!userScrolledUp.current) {
       bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
     }
-  }, [turns.length, live[live.length - 1]?.content]);
+  }, [turns.length, lastLiveContent]);
 
   // Track user scroll position to decide whether to auto-scroll
   useEffect(() => {
-    const scrollViewport = scrollAreaRef.current?.querySelector("[data-radix-scroll-area-viewport]");
+    const scrollViewport = scrollAreaRef.current?.querySelector(
+      "[data-radix-scroll-area-viewport]",
+    );
     if (!scrollViewport) return;
 
     const handleScroll = () => {
       const { scrollTop, scrollHeight, clientHeight } = scrollViewport;
-      // User is "near bottom" if within 150px of the bottom
       const nearBottom = scrollHeight - scrollTop - clientHeight < 150;
       userScrolledUp.current = !nearBottom;
     };
@@ -267,218 +356,244 @@ function ChatPage() {
     });
   }, []);
 
-  const handleDownload = useCallback(async (content: string, type: "pdf" | "docx", turnIndex: number) => {
-    setDownloadingState({ index: turnIndex, type });
-    const title = extractDocumentTitle(content);
-    const endpoint = type === "pdf" ? "/api/export-pdf" : "/api/export-docx";
-    try {
-      const response = await fetch(`${BACKEND_URL}${endpoint}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content, title }),
-      });
+  const handleDownload = useCallback(
+    async (content: string, type: "pdf" | "docx", turnIndex: number) => {
+      setDownloadingState({ index: turnIndex, type });
+      const title = extractDocumentTitle(content);
+      const endpoint = type === "pdf" ? "/api/export-pdf" : "/api/export-docx";
+      try {
+        const response = await fetch(`${BACKEND_URL}${endpoint}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ content, title }),
+        });
 
-      if (!response.ok) {
-        const err = await response.json().catch(() => ({ error: `Failed to export ${type.toUpperCase()}` }));
-        throw new Error(err.error || `Failed to export ${type.toUpperCase()}`);
+        if (!response.ok) {
+          const err = await response
+            .json()
+            .catch(() => ({ error: `Failed to export ${type.toUpperCase()}` }));
+          throw new Error(err.error || `Failed to export ${type.toUpperCase()}`);
+        }
+
+        const blob = await response.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        const ext = type === "pdf" ? "pdf" : "docx";
+        const safeName = title
+          .replace(/[^a-zA-Z0-9_\-\s]/g, "")
+          .trim()
+          .replace(/\s+/g, "_");
+        a.download = `${safeName || "legal_document"}.${ext}`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        toast.success(`${type.toUpperCase()} file downloaded successfully!`);
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "Download failed");
+      } finally {
+        setDownloadingState(null);
       }
-
-      const blob = await response.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      const ext = type === "pdf" ? "pdf" : "docx";
-      const safeName = title.replace(/[^a-zA-Z0-9_\-\s]/g, "").trim().replace(/\s+/g, "_");
-      a.download = `${safeName || "legal_document"}.${ext}`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-      toast.success(`${type.toUpperCase()} file downloaded successfully!`);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Download failed");
-    } finally {
-      setDownloadingState(null);
-    }
-  }, []);
+    },
+    [],
+  );
 
   const handleCopyContent = useCallback(async (content: string, turnIndex: number) => {
     try {
       await navigator.clipboard.writeText(content);
       setCopiedIndex(turnIndex);
-      toast.success("Document text copied to clipboard!");
+      toast.success("Copied to clipboard!");
       setTimeout(() => setCopiedIndex(null), 2000);
     } catch {
       toast.error("Could not copy to clipboard");
     }
   }, []);
 
-  const uploadFiles = useCallback(async (files: PendingFile[], threadId?: string): Promise<string[]> => {
-    const fileIds: string[] = [];
-    for (const pf of files) {
-      const formData = new FormData();
-      formData.append("file", pf.file);
-      formData.append("sessionId", sessionId);
-      if (threadId) formData.append("threadId", threadId);
+  const uploadFiles = useCallback(
+    async (files: PendingFile[], threadId?: string): Promise<string[]> => {
+      const fileIds: string[] = [];
+      for (const pf of files) {
+        const formData = new FormData();
+        formData.append("file", pf.file);
+        formData.append("sessionId", sessionId);
+        if (threadId) formData.append("threadId", threadId);
 
-      const response = await fetch(`${BACKEND_URL}/api/upload`, {
-        method: "POST",
-        body: formData,
-      });
-
-      if (!response.ok) {
-        const err = await response.json().catch(() => ({ error: "Upload failed" }));
-        throw new Error(err.error || "Upload failed");
-      }
-
-      const result = await response.json();
-      fileIds.push(result.id);
-    }
-    return fileIds;
-  }, [sessionId]);
-
-  const send = useCallback(async () => {
-    const message = draft.trim();
-    if ((!message && pendingFiles.length === 0) || streaming || !sessionId) return;
-
-    const currentFiles = [...pendingFiles];
-    const attachmentInfo = currentFiles.map((pf) => ({
-      id: "",
-      filename: pf.file.name,
-      mimeType: pf.file.type,
-    }));
-
-    setDraft("");
-    setPendingFiles([]);
-    setStreaming(true);
-    // Force scroll to bottom on new message
-    userScrolledUp.current = false;
-    setLive((current) => [
-      ...current,
-      {
-        role: "user",
-        content: message || `📎 Uploaded ${currentFiles.length} document(s) for analysis`,
-        citations: [],
-        grounding: "none",
-        attachments: attachmentInfo.length > 0 ? attachmentInfo : undefined,
-      },
-      { role: "assistant", content: "", citations: [], grounding: "none" },
-    ]);
-
-    try {
-      // Upload files first if any
-      let fileIds: string[] = [];
-      if (currentFiles.length > 0) {
-        setUploading(true);
-        try {
-          fileIds = await uploadFiles(currentFiles, threadParam);
-        } catch (error) {
-          toast.error(
-            error instanceof Error ? error.message : "Files could not be uploaded."
-          );
-        } finally {
-          setUploading(false);
-        }
-      }
-
-      // Clean up file previews
-      currentFiles.forEach((pf) => {
-        if (pf.preview) URL.revokeObjectURL(pf.preview);
-      });
-
-      const actualMessage =
-        message || (fileIds.length > 0
-          ? "Please analyze the uploaded document(s) and explain what they contain, who the parties are, what obligations exist, any important dates or deadlines, risks, and what steps I should take."
-          : "");
-
-      const response = await fetch("/api/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          sessionId,
-          threadId: threadParam,
-          matterId: matterParam,
-          message: actualMessage,
-          language,
-          fileIds,
-        }),
-      });
-
-      if (!response.ok || !response.body) {
-        throw new Error(await response.text().catch(() => "The answer could not be generated."));
-      }
-
-      const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-      let buffer = "";
-      let newThreadId: string | undefined;
-
-      const applyToAssistant = (update: (turn: LiveTurn) => LiveTurn) => {
-        setLive((current) => {
-          const next = [...current];
-          const index = next.length - 1;
-          const turn = next[index];
-          if (turn) next[index] = update(turn);
-          return next;
+        const response = await fetch(`${BACKEND_URL}/api/upload`, {
+          method: "POST",
+          headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
+          body: formData,
         });
-      };
 
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buffer += value;
-        const frames = buffer.split("\n\n");
-        buffer = frames.pop() ?? "";
+        if (!response.ok) {
+          const err = await response.json().catch(() => ({ error: "Upload failed" }));
+          throw new Error(err.error || "Upload failed");
+        }
 
-        for (const raw of frames) {
-          const line = raw.split("\n").find((part) => part.startsWith("data:"));
-          if (!line) continue;
-          let event: {
-            type?: string;
-            text?: string;
-            threadId?: string;
-            citations?: Citation[];
-            grounding?: Grounding;
-            queryType?: string;
-            message?: string;
-          };
+        const result = await response.json();
+        fileIds.push(result.id);
+      }
+      return fileIds;
+    },
+    [accessToken, sessionId],
+  );
+
+  const send = useCallback(
+    async (overrideMessage?: string) => {
+      const message = (overrideMessage ?? draft).trim();
+      if ((!message && pendingFiles.length === 0) || streaming || !sessionId) return;
+
+      const currentFiles = [...pendingFiles];
+      const attachmentInfo = currentFiles.map((pf) => ({
+        id: "",
+        filename: pf.file.name,
+        mimeType: pf.file.type,
+      }));
+
+      setDraft("");
+      setPendingFiles([]);
+      setStreaming(true);
+      userScrolledUp.current = false;
+      setLive((current) => [
+        ...current,
+        {
+          role: "user",
+          content: message || `Uploaded ${currentFiles.length} document(s) for analysis`,
+          citations: [],
+          grounding: "none",
+          attachments: attachmentInfo.length > 0 ? attachmentInfo : undefined,
+        },
+        { role: "assistant", content: "", citations: [], grounding: "none" },
+      ]);
+
+      try {
+        let fileIds: string[] = [];
+        if (currentFiles.length > 0) {
+          setUploading(true);
           try {
-            event = JSON.parse(line.slice(5).trim());
-          } catch {
-            continue;
-          }
-
-          if (event.type === "meta") {
-            newThreadId = event.threadId;
-            applyToAssistant((turn) => ({
-              ...turn,
-              citations: event.citations ?? [],
-              grounding: event.grounding ?? "none",
-              queryType: event.queryType,
-            }));
-          } else if (event.type === "delta" && event.text) {
-            applyToAssistant((turn) => ({ ...turn, content: turn.content + event.text }));
-          } else if (event.type === "error") {
-            throw new Error(event.message || "The answer could not be generated.");
+            fileIds = await uploadFiles(currentFiles, threadParam);
+          } catch (error) {
+            toast.error(error instanceof Error ? error.message : "Files could not be uploaded.");
+          } finally {
+            setUploading(false);
           }
         }
-      }
 
-      await queryClient.invalidateQueries({ queryKey: ["threads", sessionId] });
-      if (newThreadId && newThreadId !== threadParam) {
-        setLive([]);
-        await navigate({ search: (prev) => ({ ...prev, thread: newThreadId }) });
-      } else {
-        setLive([]);
-        await queryClient.invalidateQueries({ queryKey: ["thread", sessionId, threadParam] });
+        currentFiles.forEach((pf) => {
+          if (pf.preview) URL.revokeObjectURL(pf.preview);
+        });
+
+        const actualMessage =
+          message ||
+          (fileIds.length > 0
+            ? "Please analyze the uploaded document(s) and explain what they contain, who the parties are, what obligations exist, any important dates or deadlines, risks, and what steps I should take."
+            : "");
+
+        const response = await fetch("/api/chat", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+          },
+          body: JSON.stringify({
+            sessionId,
+            threadId: threadParam,
+            matterId: matterParam,
+            message: actualMessage,
+            language,
+            fileIds,
+          }),
+        });
+
+        if (!response.ok || !response.body) {
+          throw new Error(await response.text().catch(() => "The answer could not be generated."));
+        }
+
+        const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+        let buffer = "";
+        let newThreadId: string | undefined;
+
+        const applyToAssistant = (update: (turn: LiveTurn) => LiveTurn) => {
+          setLive((current) => {
+            const next = [...current];
+            const index = next.length - 1;
+            const turn = next[index];
+            if (turn) next[index] = update(turn);
+            return next;
+          });
+        };
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += value;
+          const frames = buffer.split("\n\n");
+          buffer = frames.pop() ?? "";
+
+          for (const raw of frames) {
+            const line = raw.split("\n").find((part) => part.startsWith("data:"));
+            if (!line) continue;
+            let event: {
+              type?: string;
+              text?: string;
+              threadId?: string;
+              citations?: Citation[];
+              grounding?: Grounding;
+              queryType?: string;
+              message?: string;
+            };
+            try {
+              event = JSON.parse(line.slice(5).trim());
+            } catch {
+              continue;
+            }
+
+            if (event.type === "meta") {
+              newThreadId = event.threadId;
+              applyToAssistant((turn) => ({
+                ...turn,
+                citations: event.citations ?? [],
+                grounding: event.grounding ?? "none",
+                queryType: event.queryType,
+              }));
+            } else if (event.type === "delta" && event.text) {
+              applyToAssistant((turn) => ({ ...turn, content: turn.content + event.text }));
+            } else if (event.type === "error") {
+              throw new Error(event.message || "The answer could not be generated.");
+            }
+          }
+        }
+
+        await queryClient.invalidateQueries({ queryKey: ["threads", sessionId] });
+        if (newThreadId && newThreadId !== threadParam) {
+          setLive([]);
+          await navigate({ search: (prev) => ({ ...prev, thread: newThreadId }) });
+        } else {
+          setLive([]);
+          await queryClient.invalidateQueries({ queryKey: ["thread", sessionId, threadParam] });
+        }
+      } catch (error) {
+        setLive((current) => current.slice(0, -1));
+        toast.error(error instanceof Error ? error.message : "The answer could not be generated.");
+      } finally {
+        setStreaming(false);
+        setUploading(false);
       }
-    } catch (error) {
-      setLive((current) => current.slice(0, -1));
-      toast.error(error instanceof Error ? error.message : "The answer could not be generated.");
-    } finally {
-      setStreaming(false);
-      setUploading(false);
-    }
-  }, [draft, language, matterParam, navigate, pendingFiles, queryClient, sessionId, streaming, threadParam, uploadFiles]);
+    },
+    [
+      accessToken,
+      draft,
+      language,
+      matterParam,
+      navigate,
+      pendingFiles,
+      queryClient,
+      sessionId,
+      streaming,
+      threadParam,
+      uploadFiles,
+    ],
+  );
 
   const activeMatter = mattersQuery.data?.find((entry) => entry.id === matterParam);
 
@@ -498,64 +613,112 @@ function ChatPage() {
     setDeleteAllConfirm(false);
   }, [removeAllThreads]);
 
-  // Thread list component used in both sidebar and mobile sheet
   const ThreadList = ({ onSelect }: { onSelect?: () => void }) => (
     <div className="space-y-1 pr-2">
-      {(threadsQuery.data ?? []).map((entry) => (
-        <div
-          key={entry.id}
-          className={cn(
-            "group flex items-center gap-1 rounded-md px-2 py-1.5 text-sm transition-colors hover:bg-accent/60",
-            entry.id === threadParam && "bg-accent text-accent-foreground",
-          )}
-        >
-          <button
-            type="button"
-            className="flex-1 truncate text-left"
-            onClick={() => {
-              setLive([]);
-              void navigate({ search: (prev) => ({ ...prev, thread: entry.id }) });
-              onSelect?.();
-            }}
+      <div className="relative mb-3">
+        <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+        <Input
+          value={historyFilter}
+          onChange={(e) => setHistoryFilter(e.target.value)}
+          placeholder="Search consultations…"
+          aria-label="Search consultations"
+          className="h-8 bg-card/70 pl-8 text-xs"
+        />
+      </div>
+
+      {filteredThreads.map((entry) => {
+        const isActive = entry.id === threadParam;
+        return (
+          <div
+            key={entry.id}
+            className={cn(
+              "group flex items-center gap-1 rounded-lg border border-transparent px-2.5 py-2 text-sm transition-all hover:bg-accent/70",
+              isActive &&
+                "border-l-2 border-l-brass bg-accent/90 font-medium text-accent-foreground shadow-2xs",
+            )}
           >
-            {entry.title}
-          </button>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <button
-                type="button"
-                aria-label="Thread options"
-                className="shrink-0 rounded-sm p-0.5 opacity-0 transition-opacity group-hover:opacity-100 data-[state=open]:opacity-100"
-              >
-                <MoreVertical className="size-3.5 text-muted-foreground" />
-              </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-40">
-              <DropdownMenuItem
-                className="text-destructive focus:text-destructive"
-                onClick={() => handleDeleteThread(entry.id, entry.title)}
-              >
-                <Trash2 className="size-3.5" />
-                Delete
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-      ))}
+            <button
+              type="button"
+              className="flex-1 truncate text-left text-[13px]"
+              onClick={() => {
+                setLive([]);
+                void navigate({ search: (prev) => ({ ...prev, thread: entry.id }) });
+                onSelect?.();
+              }}
+            >
+              {entry.title}
+            </button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  aria-label="Thread options"
+                  className="shrink-0 rounded-sm p-1 opacity-0 transition-opacity hover:bg-background/70 group-hover:opacity-100 data-[state=open]:opacity-100"
+                >
+                  <MoreVertical className="size-3.5 text-muted-foreground" />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-40">
+                <DropdownMenuItem
+                  className="text-destructive focus:text-destructive"
+                  onClick={() => handleDeleteThread(entry.id, entry.title)}
+                >
+                  <Trash2 className="size-3.5" />
+                  Delete
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        );
+      })}
+
       {threadsQuery.data?.length === 0 && (
-        <p className="px-2 py-4 text-xs text-muted-foreground">
-          Your consultations will appear here.
-        </p>
+        <div className="rounded-lg border border-dashed border-border/80 px-3 py-5 text-center">
+          <p className="text-xs text-muted-foreground">
+            Your legal consultations will be saved here.
+          </p>
+        </div>
       )}
+
+      {!user && (
+        <button
+          type="button"
+          onClick={() => setAuthModalOpen(true)}
+          className="mt-2 w-full rounded-lg border border-brass/40 bg-brass/10 px-3 py-2 text-left text-xs font-medium text-brass-foreground transition-colors hover:bg-brass/20 dark:text-brass"
+        >
+          Sign in to sync consultations across devices
+        </button>
+      )}
+
+      {user && (localChatsQuery.data?.localThreads ?? 0) > 0 && (
+        <button
+          type="button"
+          disabled={restoreLocalChats.isPending}
+          onClick={() => restoreLocalChats.mutate()}
+          className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-lg border border-brass/40 bg-brass/10 px-3 py-2 text-xs font-medium text-brass-foreground transition-colors hover:bg-brass/20 disabled:opacity-50 dark:text-brass"
+        >
+          {restoreLocalChats.isPending ? (
+            <Loader2 className="size-3.5 animate-spin" />
+          ) : (
+            <History className="size-3.5" />
+          )}
+          Restore previous chats ({localChatsQuery.data?.localThreads})
+        </button>
+      )}
+
+      {(threadsQuery.data?.length ?? 0) > 0 && filteredThreads.length === 0 && (
+        <p className="px-2 py-3 text-xs text-muted-foreground">No matching consultations.</p>
+      )}
+
       {(threadsQuery.data?.length ?? 0) > 1 && (
         <>
-          <div className="my-2 border-t border-border" />
+          <div className="my-3 border-t border-border" />
           <button
             type="button"
-            className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs text-destructive transition-colors hover:bg-destructive/10"
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-medium text-destructive transition-colors hover:bg-destructive/10"
             onClick={() => setDeleteAllConfirm(true)}
           >
-            <Trash2 className="size-3" />
+            <Trash2 className="size-3.5" />
             Delete all consultations
           </button>
         </>
@@ -566,11 +729,10 @@ function ChatPage() {
   return (
     <AppShell fullHeight hideFooter>
       <div className="mx-auto flex h-full w-full max-w-7xl flex-1 gap-0 px-0 sm:px-6">
-        {/* Desktop sidebar */}
-        <aside className="hidden w-64 shrink-0 flex-col border-r border-border py-4 pr-4 lg:flex">
+        {/* Desktop Consultation Sidebar */}
+        <aside className="hidden w-72 shrink-0 flex-col border-r border-border bg-sidebar/40 py-4 pr-4 pl-1 lg:flex">
           <Button
-            variant="outline"
-            className="justify-start gap-2"
+            className="w-full justify-start gap-2 rounded-xl bg-primary text-primary-foreground shadow-xs hover:bg-primary/90"
             onClick={() => {
               setLive([]);
               void navigate({ search: (prev) => ({ matter: prev.matter }) });
@@ -579,32 +741,38 @@ function ChatPage() {
             <Plus className="size-4" />
             {t("chat.new")}
           </Button>
-          <ScrollArea className="mt-4 flex-1">
+          <p className="mt-5 mb-2 px-1 font-mono text-[10px] font-medium uppercase tracking-[0.16em] text-muted-foreground">
+            Consultation History
+          </p>
+          <ScrollArea className="flex-1">
             <ThreadList />
           </ScrollArea>
         </aside>
 
-        {/* Main chat section - uses flex-col with h-full to fill available space */}
-        <section className="flex min-h-0 flex-1 flex-col">
-          {/* Chat header */}
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3 sm:px-0 sm:py-4 shrink-0">
+        {/* Main Chat Chamber */}
+        <section className="flex min-h-0 flex-1 flex-col bg-background">
+          {/* Chat Header */}
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-card/60 px-4 py-3 backdrop-blur-sm sm:px-6">
             <div className="min-w-0">
-              <h1 className="truncate font-serif text-lg font-semibold">
-                {threadQuery.data?.thread.title ?? t("chat.new")}
-              </h1>
+              <div className="flex items-center gap-2">
+                <h1 className="truncate font-serif text-lg font-semibold text-foreground">
+                  {threadQuery.data?.thread.title ?? t("chat.new")}
+                </h1>
+              </div>
               {activeMatter && (
-                <p className="truncate text-xs text-muted-foreground">
-                  Linked to case: {activeMatter.title}
+                <p className="mt-0.5 flex items-center gap-1.5 truncate text-xs text-brass-foreground dark:text-brass">
+                  <Briefcase className="size-3 shrink-0" />
+                  <span>Matter file: {activeMatter.title}</span>
                 </p>
               )}
             </div>
             <div className="flex items-center gap-2">
               <LanguagePicker />
-              {/* Mobile: History button */}
               <Button
                 variant="outline"
                 size="sm"
-                className="lg:hidden"
+                className="rounded-lg lg:hidden"
+                aria-label="Open consultation history"
                 onClick={() => setMobileHistoryOpen(true)}
               >
                 <History className="size-4" />
@@ -612,7 +780,8 @@ function ChatPage() {
               <Button
                 variant="outline"
                 size="sm"
-                className="lg:hidden"
+                className="rounded-lg lg:hidden"
+                aria-label={t("chat.new")}
                 onClick={() => {
                   setLive([]);
                   void navigate({ search: (prev) => ({ matter: prev.matter }) });
@@ -623,224 +792,315 @@ function ChatPage() {
             </div>
           </div>
 
-          {/* Scrollable message area - this is the ONLY scrolling container */}
-          <ScrollArea
-            ref={scrollAreaRef}
-            className="flex-1 min-h-0"
-            style={{
-              backgroundImage: "url('/chat-bg.jpg')",
-              backgroundSize: "cover",
-              backgroundPosition: "center",
-              backgroundRepeat: "no-repeat",
-              backgroundAttachment: "local",
-            }}
-          >
-            {/* Semi-transparent overlay for readability */}
-            <div
-              className="absolute inset-0 bg-background/85 pointer-events-none"
-              style={{ zIndex: 0 }}
-            />
-            <div className="relative space-y-5 px-4 py-6 sm:px-0" style={{ zIndex: 1 }}>
+          {/* Dedicated Scrollable Message Area */}
+          <ScrollArea ref={scrollAreaRef} className="paper flex-1 min-h-0">
+            <div className="mx-auto max-w-4xl space-y-6 px-4 py-6 sm:px-6">
               {turns.length === 0 && !threadQuery.isLoading && (
-                <div className="mx-auto max-w-xl rounded-lg border border-border bg-card p-6 text-center">
-                  <BookMarked className="mx-auto size-8 text-primary" />
-                  <h2 className="mt-3 font-serif text-lg font-semibold">
-                    {t("chat.empty.title")}
-                  </h2>
-                  <p className="mt-2 text-sm text-muted-foreground">{t("chat.empty.body")}</p>
-                  <div className="mt-4 flex flex-wrap justify-center gap-2">
-                    <Badge variant="secondary" className="text-xs">
-                      💬 Ask legal questions
-                    </Badge>
-                    <Badge variant="secondary" className="text-xs">
-                      📎 Upload case documents
-                    </Badge>
-                    <Badge variant="secondary" className="text-xs">
-                      📄 Generate legal documents
-                    </Badge>
-                    <Badge variant="secondary" className="text-xs">
-                      ⚖️ Personal case assistance
-                    </Badge>
+                <div className="mx-auto max-w-2xl rounded-2xl border border-border bg-card/95 p-6 shadow-sm sm:p-8">
+                  <div className="flex flex-col items-center text-center">
+                    <LexAiCrest className="size-12 rounded-xl" />
+                    <h2 className="mt-4 font-serif text-2xl font-semibold text-foreground">
+                      {t("chat.empty.title")}
+                    </h2>
+                    <p className="mt-2 max-w-lg text-sm leading-relaxed text-muted-foreground">
+                      {t("chat.empty.body")}
+                    </p>
+                    <div className="mt-5 flex flex-wrap justify-center gap-2">
+                      <Badge
+                        variant="secondary"
+                        className="gap-1.5 rounded-full px-3 py-1 text-xs font-medium"
+                      >
+                        <BookMarked className="size-3.5 text-brass-foreground dark:text-brass" />
+                        Statutory Citations
+                      </Badge>
+                      <Badge
+                        variant="secondary"
+                        className="gap-1.5 rounded-full px-3 py-1 text-xs font-medium"
+                      >
+                        <Paperclip className="size-3.5 text-brass-foreground dark:text-brass" />
+                        Analyze PDFs &amp; Scans
+                      </Badge>
+                      <Badge
+                        variant="secondary"
+                        className="gap-1.5 rounded-full px-3 py-1 text-xs font-medium"
+                      >
+                        <FileSignature className="size-3.5 text-brass-foreground dark:text-brass" />
+                        Draft Notices &amp; Affidavits
+                      </Badge>
+                      <Badge
+                        variant="secondary"
+                        className="gap-1.5 rounded-full px-3 py-1 text-xs font-medium"
+                      >
+                        <Scale className="size-3.5 text-brass-foreground dark:text-brass" />
+                        Personal Case Guidance
+                      </Badge>
+                    </div>
+                  </div>
+
+                  {/* Real Clickable Starter Prompts */}
+                  <div className="mt-7 grid gap-2.5 sm:grid-cols-2">
+                    {STARTER_PROMPTS.map((item) => (
+                      <button
+                        key={item.title}
+                        type="button"
+                        onClick={() => {
+                          setDraft(item.prompt);
+                          composerRef.current?.focus();
+                        }}
+                        className="group rounded-xl border border-border/90 bg-background/70 p-3.5 text-left transition-all hover:-translate-y-0.5 hover:border-brass/60 hover:bg-accent/50"
+                      >
+                        <span className="font-mono text-[10px] font-medium uppercase tracking-wider text-brass-foreground dark:text-brass">
+                          {item.tag}
+                        </span>
+                        <p className="mt-1 font-serif text-sm font-semibold text-foreground group-hover:text-primary">
+                          {item.title}
+                        </p>
+                        <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">
+                          {item.prompt}
+                        </p>
+                      </button>
+                    ))}
                   </div>
                 </div>
               )}
 
-              {turns.map((turn, index) => (
-                <div
-                  key={index}
-                  className={cn("flex", turn.role === "user" ? "justify-end" : "justify-start")}
-                >
+              {turns.map((turn, index) => {
+                const qMeta = turn.queryType ? QUERY_TYPE_META[turn.queryType] : undefined;
+                const QueryIcon = qMeta?.icon ?? Scale;
+                return (
                   <div
+                    key={index}
                     className={cn(
-                      "max-w-[46rem] rounded-lg px-4 py-3",
-                      turn.role === "user"
-                        ? "bg-primary text-primary-foreground"
-                        : "border border-border bg-card",
+                      "animate-message-rise flex",
+                      turn.role === "user" ? "justify-end" : "justify-start",
                     )}
                   >
-                    {/* Show file attachments for user messages */}
-                    {turn.role === "user" && turn.attachments && turn.attachments.length > 0 && (
-                      <div className="mb-2 flex flex-wrap gap-2">
-                        {turn.attachments.map((att, i) => (
-                          <div
-                            key={i}
-                            className="flex items-center gap-1.5 rounded-md bg-primary-foreground/20 px-2 py-1 text-xs"
-                          >
-                            <FileText className="size-3.5" />
-                            <span className="max-w-[120px] truncate">{att.filename}</span>
+                    {turn.role === "user" ? (
+                      <div className="max-w-[85%] rounded-2xl rounded-br-sm bg-primary px-4 py-3 text-primary-foreground shadow-sm sm:max-w-[38rem]">
+                        {turn.attachments && turn.attachments.length > 0 && (
+                          <div className="mb-2 flex flex-wrap gap-1.5">
+                            {turn.attachments.map((att, i) => (
+                              <div
+                                key={i}
+                                className="flex items-center gap-1.5 rounded-md bg-primary-foreground/15 px-2.5 py-1 text-xs"
+                              >
+                                <FileText className="size-3.5" />
+                                <span className="max-w-[160px] truncate">{att.filename}</span>
+                              </div>
+                            ))}
                           </div>
-                        ))}
+                        )}
+                        <MarkdownText content={turn.content} className="text-primary-foreground" />
                       </div>
-                    )}
-
-                    {/* Prominent Legal Document Download Banner */}
-                    {turn.role === "assistant" &&
-                      turn.content.length > 50 &&
-                      isDocumentDraft(turn.content, turn.queryType) && (
-                        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/25 bg-primary/5 p-2.5">
-                          <div className="flex items-center gap-2 text-xs font-semibold text-primary">
-                            <FileText className="size-4 shrink-0 text-primary" />
-                            <span className="truncate max-w-[200px] sm:max-w-xs font-semibold">
-                              {extractDocumentTitle(turn.content)}
-                            </span>
-                          </div>
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <Button
-                              size="sm"
-                              className="h-7 gap-1.5 px-2.5 text-xs bg-primary text-primary-foreground hover:bg-primary/90"
-                              disabled={downloadingState?.index === index && downloadingState?.type === "pdf"}
-                              onClick={() => handleDownload(turn.content, "pdf", index)}
-                            >
-                              {downloadingState?.index === index && downloadingState?.type === "pdf" ? (
-                                <Loader2 className="size-3.5 animate-spin" />
-                              ) : (
-                                <Download className="size-3.5" />
-                              )}
-                              Download PDF
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              className="h-7 gap-1.5 px-2.5 text-xs border-primary/30 text-primary hover:bg-primary/10"
-                              disabled={downloadingState?.index === index && downloadingState?.type === "docx"}
-                              onClick={() => handleDownload(turn.content, "docx", index)}
-                            >
-                              {downloadingState?.index === index && downloadingState?.type === "docx" ? (
-                                <Loader2 className="size-3.5 animate-spin" />
-                              ) : (
-                                <FileDown className="size-3.5" />
-                              )}
-                              Word (.docx)
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
-                              onClick={() => handleCopyContent(turn.content, index)}
-                            >
-                              {copiedIndex === index ? (
-                                <Check className="size-3.5 text-green-600" />
-                              ) : (
-                                <Copy className="size-3.5" />
-                              )}
-                              {copiedIndex === index ? "Copied" : "Copy"}
-                            </Button>
-                          </div>
-                        </div>
-                      )}
-
-                    {turn.role === "assistant" && turn.content === "" && streaming ? (
-                      <p className="flex items-center gap-2 text-sm text-muted-foreground">
-                        <Loader2 className="size-4 animate-spin" />
-                        {uploading ? "Uploading and analyzing documents…" : t("chat.thinking")}
-                      </p>
                     ) : (
-                      <MarkdownText
-                        content={turn.content}
-                        onCitation={(citationIndex) =>
-                          setSourcePanel({ citations: turn.citations, focus: citationIndex })
-                        }
-                      />
-                    )}
-
-                    {turn.role === "assistant" && turn.content !== "" && (
-                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
-                        <div className="flex flex-wrap items-center gap-2">
-                          {turn.queryType && QUERY_TYPE_LABEL[turn.queryType] && (
-                            <Badge variant="outline" className="text-[11px] border-primary/30">
-                              {QUERY_TYPE_LABEL[turn.queryType]}
+                      <div className="w-full max-w-[48rem] overflow-hidden rounded-2xl rounded-tl-sm border border-border/90 bg-card shadow-xs">
+                        {/* Assistant Chamber Header */}
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-muted/40 px-4 py-2.5">
+                          <div className="flex items-center gap-2">
+                            <LexAiCrest className="size-6 rounded-md" />
+                            <span className="font-serif text-xs font-semibold tracking-wide text-foreground">
+                              LexAI Legal Counsel
+                            </span>
+                            {qMeta && (
+                              <Badge
+                                variant="outline"
+                                className="gap-1 border-brass/40 bg-brass/10 text-[10.5px] font-medium text-brass-foreground dark:text-brass"
+                              >
+                                <QueryIcon className="size-3" />
+                                {qMeta.label}
+                              </Badge>
+                            )}
+                          </div>
+                          {turn.content !== "" && (
+                            <Badge variant="secondary" className="text-[10.5px] font-medium">
+                              {GROUNDING_LABEL[turn.grounding]}
                             </Badge>
                           )}
-                          {turn.citations.length > 0 && (
-                            <>
-                              <Badge variant="secondary" className="text-[11px]">
-                                {GROUNDING_LABEL[turn.grounding]}
-                              </Badge>
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                className="h-7 px-2 text-xs"
-                                onClick={() => setSourcePanel({ citations: turn.citations })}
-                              >
-                                {t("chat.sources")} ({turn.citations.length})
-                              </Button>
-                            </>
-                          )}
                         </div>
-                        <div className="flex items-center gap-1">
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
-                            title="Download as PDF"
-                            disabled={downloadingState?.index === index && downloadingState?.type === "pdf"}
-                            onClick={() => handleDownload(turn.content, "pdf", index)}
-                          >
-                            <Download className="mr-1 size-3.5" /> PDF
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
-                            title="Download as Word (.docx)"
-                            disabled={downloadingState?.index === index && downloadingState?.type === "docx"}
-                            onClick={() => handleDownload(turn.content, "docx", index)}
-                          >
-                            <FileDown className="mr-1 size-3.5" /> Word
-                          </Button>
+
+                        <div className="p-4 sm:p-5">
+                          {/* Legal Document Export Banner */}
+                          {turn.content.length > 50 &&
+                            isDocumentDraft(turn.content, turn.queryType) && (
+                              <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-brass/40 bg-brass/10 p-3">
+                                <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
+                                  <FileText className="size-4 shrink-0 text-brass-foreground dark:text-brass" />
+                                  <span className="max-w-[200px] truncate sm:max-w-xs">
+                                    {extractDocumentTitle(turn.content)}
+                                  </span>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <Button
+                                    size="sm"
+                                    className="h-7 gap-1.5 px-2.5 text-xs"
+                                    disabled={
+                                      downloadingState?.index === index &&
+                                      downloadingState?.type === "pdf"
+                                    }
+                                    onClick={() => handleDownload(turn.content, "pdf", index)}
+                                  >
+                                    {downloadingState?.index === index &&
+                                    downloadingState?.type === "pdf" ? (
+                                      <Loader2 className="size-3.5 animate-spin" />
+                                    ) : (
+                                      <Download className="size-3.5" />
+                                    )}
+                                    PDF
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    className="h-7 gap-1.5 px-2.5 text-xs"
+                                    disabled={
+                                      downloadingState?.index === index &&
+                                      downloadingState?.type === "docx"
+                                    }
+                                    onClick={() => handleDownload(turn.content, "docx", index)}
+                                  >
+                                    {downloadingState?.index === index &&
+                                    downloadingState?.type === "docx" ? (
+                                      <Loader2 className="size-3.5 animate-spin" />
+                                    ) : (
+                                      <FileDown className="size-3.5" />
+                                    )}
+                                    Word (.docx)
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    className="h-7 gap-1 px-2 text-xs"
+                                    onClick={() => handleCopyContent(turn.content, index)}
+                                  >
+                                    {copiedIndex === index ? (
+                                      <Check className="size-3.5 text-emerald-600" />
+                                    ) : (
+                                      <Copy className="size-3.5" />
+                                    )}
+                                    {copiedIndex === index ? "Copied" : "Copy"}
+                                  </Button>
+                                </div>
+                              </div>
+                            )}
+
+                          {turn.content === "" && streaming ? (
+                            <div className="space-y-3 py-1">
+                              <p className="flex items-center gap-2 text-sm font-medium text-foreground">
+                                <Loader2 className="size-4 animate-spin text-brass-foreground dark:text-brass" />
+                                <span>
+                                  {uploading
+                                    ? "Uploading and analyzing documents…"
+                                    : t("chat.thinking")}
+                                </span>
+                              </p>
+                              <div className="space-y-2">
+                                <div className="h-3 w-4/5 animate-pulse rounded bg-muted" />
+                                <div className="h-3 w-full animate-pulse rounded bg-muted" />
+                                <div className="h-3 w-2/3 animate-pulse rounded bg-muted" />
+                              </div>
+                            </div>
+                          ) : (
+                            <MarkdownText
+                              content={turn.content}
+                              onCitation={(citationIndex) =>
+                                setSourcePanel({ citations: turn.citations, focus: citationIndex })
+                              }
+                            />
+                          )}
+
+                          {turn.content !== "" && (
+                            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-border/80 pt-3">
+                              <div className="flex flex-wrap items-center gap-2">
+                                {turn.citations.length > 0 && (
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    className="h-7 gap-1.5 rounded-lg border-brass/50 bg-brass/10 px-2.5 text-xs font-medium text-brass-foreground hover:bg-brass/25 dark:text-brass"
+                                    onClick={() => setSourcePanel({ citations: turn.citations })}
+                                  >
+                                    <BookOpen className="size-3.5" />
+                                    {t("chat.sources")} ({turn.citations.length})
+                                  </Button>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-1">
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
+                                  onClick={() => handleCopyContent(turn.content, index)}
+                                >
+                                  {copiedIndex === index ? (
+                                    <Check className="mr-1 size-3.5 text-emerald-600" />
+                                  ) : (
+                                    <Copy className="mr-1 size-3.5" />
+                                  )}
+                                  {copiedIndex === index ? "Copied" : "Copy"}
+                                </Button>
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
+                                  title="Download as PDF"
+                                  disabled={
+                                    downloadingState?.index === index &&
+                                    downloadingState?.type === "pdf"
+                                  }
+                                  onClick={() => handleDownload(turn.content, "pdf", index)}
+                                >
+                                  <Download className="mr-1 size-3.5" /> PDF
+                                </Button>
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
+                                  title="Download as Word (.docx)"
+                                  disabled={
+                                    downloadingState?.index === index &&
+                                    downloadingState?.type === "docx"
+                                  }
+                                  onClick={() => handleDownload(turn.content, "docx", index)}
+                                >
+                                  <FileDown className="mr-1 size-3.5" /> Word
+                                </Button>
+                              </div>
+                            </div>
+                          )}
                         </div>
                       </div>
                     )}
                   </div>
-                </div>
-              ))}
+                );
+              })}
               <div ref={bottomRef} />
             </div>
           </ScrollArea>
 
-          {/* Pending file attachments preview - shrink-0 keeps it from being squeezed */}
+          {/* Pending Attachments Tray */}
           {pendingFiles.length > 0 && (
-            <div className="shrink-0 border-t border-border bg-muted/30 px-4 py-2 sm:px-0">
-              <div className="flex flex-wrap gap-2">
+            <div className="shrink-0 border-t border-border bg-muted/40 px-4 py-2 sm:px-6">
+              <div className="mx-auto flex max-w-4xl flex-wrap gap-2">
                 {pendingFiles.map((pf, index) => (
                   <div
                     key={index}
-                    className="relative flex items-center gap-2 rounded-md border border-border bg-card px-3 py-2 text-sm"
+                    className="relative flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-1.5 text-sm shadow-2xs"
                   >
                     {pf.preview ? (
                       <img
                         src={pf.preview}
                         alt={pf.file.name}
-                        className="size-8 rounded object-cover"
+                        className="size-7 rounded object-cover"
                       />
                     ) : (
-                      <FileText className="size-5 text-primary" />
+                      <FileText className="size-4 text-brass-foreground dark:text-brass" />
                     )}
-                    <span className="max-w-[140px] truncate text-xs">{pf.file.name}</span>
+                    <span className="max-w-[150px] truncate text-xs font-medium">
+                      {pf.file.name}
+                    </span>
                     <button
                       type="button"
                       onClick={() => removePendingFile(index)}
-                      className="ml-1 rounded-full p-0.5 hover:bg-destructive/20"
+                      aria-label={`Remove ${pf.file.name}`}
+                      className="ml-1 rounded-full p-0.5 hover:bg-destructive/15"
                     >
                       <X className="size-3.5 text-muted-foreground hover:text-destructive" />
                     </button>
@@ -850,77 +1110,81 @@ function ChatPage() {
             </div>
           )}
 
-          {/* Chat composer - always at bottom, never pushed out of view */}
-          <div className="shrink-0 border-t border-border bg-background px-4 py-3 sm:px-0">
-            <div className="flex items-end gap-2">
-              {/* Hidden file input */}
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/*,application/pdf,.doc,.docx,.txt"
-                multiple
-                className="hidden"
-                onChange={handleFileSelect}
-              />
-              {/* Attachment button */}
-              <Button
-                variant="ghost"
-                size="icon"
-                className="size-[52px] shrink-0"
-                onClick={() => fileInputRef.current?.click()}
-                disabled={streaming}
-                title="Upload documents (images, PDFs)"
-              >
-                <Paperclip className="size-5 text-muted-foreground" />
-              </Button>
-              <Textarea
-                value={draft}
-                onChange={(event) => setDraft(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter" && !event.shiftKey) {
-                    event.preventDefault();
-                    void send();
+          {/* Fixed Bottom Composer */}
+          <div className="shrink-0 border-t border-border bg-background/95 px-4 py-3 backdrop-blur-sm sm:px-6">
+            <div className="mx-auto max-w-4xl">
+              <div className="flex items-end gap-2 rounded-2xl border border-border bg-card p-2 shadow-sm transition-all focus-within:border-brass focus-within:ring-2 focus-within:ring-brass/25">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/*,application/pdf,.doc,.docx,.txt"
+                  multiple
+                  className="hidden"
+                  onChange={handleFileSelect}
+                />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="size-10 shrink-0 rounded-xl text-muted-foreground hover:bg-accent hover:text-foreground"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={streaming}
+                  title="Attach images, PDFs, or Word documents"
+                  aria-label="Attach documents"
+                >
+                  <Paperclip className="size-4" />
+                </Button>
+                <Textarea
+                  ref={composerRef}
+                  value={draft}
+                  onChange={(event) => setDraft(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && !event.shiftKey) {
+                      event.preventDefault();
+                      void send();
+                    }
+                  }}
+                  placeholder={
+                    pendingFiles.length > 0
+                      ? "Add a question about your attached document(s), or press Enter to analyze…"
+                      : t("chat.placeholder")
                   }
-                }}
-                placeholder={
-                  pendingFiles.length > 0
-                    ? "Add a message about the uploaded file(s), or just send to analyze..."
-                    : t("chat.placeholder")
-                }
-                rows={2}
-                className="max-h-40 min-h-[52px] resize-none"
-              />
-              <Button
-                size="icon"
-                className="size-[52px] shrink-0"
-                disabled={streaming || (!draft.trim() && pendingFiles.length === 0)}
-                onClick={() => void send()}
-                aria-label={t("chat.send")}
-              >
-                {streaming ? (
-                  <Loader2 className="size-4 animate-spin" />
-                ) : (
-                  <SendHorizontal className="size-4" />
-                )}
-              </Button>
+                  rows={2}
+                  className="max-h-36 min-h-[44px] flex-1 resize-none border-0 bg-transparent px-1 py-2 text-sm shadow-none focus-visible:ring-0"
+                />
+                <Button
+                  type="button"
+                  size="icon"
+                  className="size-10 shrink-0 rounded-xl bg-primary text-primary-foreground shadow-xs transition-all hover:bg-primary/90 disabled:opacity-45"
+                  disabled={streaming || (!draft.trim() && pendingFiles.length === 0)}
+                  onClick={() => void send()}
+                  aria-label={t("chat.send")}
+                >
+                  {streaming ? (
+                    <Loader2 className="size-4 animate-spin" />
+                  ) : (
+                    <SendHorizontal className="size-4" />
+                  )}
+                </Button>
+              </div>
+              <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 px-1 text-[11px] text-muted-foreground">
+                <span>Press Enter to send · Shift + Enter for new line</span>
+                <span>Supports PDF, DOCX, images · Answers grounded in Indian law</span>
+              </div>
             </div>
-            <p className="mt-2 text-[11px] text-muted-foreground">
-              📎 Attach documents for analysis · 📄 Ask to generate legal docs · ⚖️ Describe your case for personal advice
-            </p>
           </div>
         </section>
       </div>
 
-      {/* Mobile thread history sheet */}
+      {/* Mobile Thread History Sheet */}
       <Sheet open={mobileHistoryOpen} onOpenChange={setMobileHistoryOpen}>
-        <SheetContent side="left" className="w-[280px] sm:w-[320px] p-0">
-          <SheetHeader className="px-4 pt-4 pb-2">
+        <SheetContent side="left" className="w-[290px] p-0 sm:w-[320px]">
+          <SheetHeader className="border-b border-border px-4 py-4">
             <SheetTitle className="font-serif">Consultations</SheetTitle>
           </SheetHeader>
-          <div className="px-4 pb-2">
+          <div className="p-4 pb-2">
             <Button
-              variant="outline"
-              className="w-full justify-start gap-2"
+              className="w-full justify-start gap-2 rounded-xl"
               onClick={() => {
                 setLive([]);
                 void navigate({ search: (prev) => ({ matter: prev.matter }) });
@@ -931,79 +1195,93 @@ function ChatPage() {
               {t("chat.new")}
             </Button>
           </div>
-          <ScrollArea className="flex-1 px-4 pb-4" style={{ height: "calc(100vh - 140px)" }}>
+          <ScrollArea className="flex-1 px-4 pb-4" style={{ height: "calc(100vh - 150px)" }}>
             <ThreadList onSelect={() => setMobileHistoryOpen(false)} />
           </ScrollArea>
         </SheetContent>
       </Sheet>
 
-      {/* Sources panel */}
+      {/* Cited Sources Drawer */}
       <Sheet open={Boolean(sourcePanel)} onOpenChange={(open) => !open && setSourcePanel(null)}>
-        <SheetContent className="w-full overflow-y-auto sm:max-w-lg">
-          <SheetHeader>
-            <SheetTitle className="font-serif">{t("chat.sources")}</SheetTitle>
+        <SheetContent className="w-full overflow-y-auto sm:max-w-xl">
+          <SheetHeader className="border-b border-border pb-4">
+            <SheetTitle className="flex items-center gap-2 font-serif text-lg">
+              <BookOpen className="size-4 text-brass-foreground dark:text-brass" />
+              <span>{t("chat.sources")}</span>
+            </SheetTitle>
           </SheetHeader>
-          <div className="space-y-4 px-4 pb-8">
-            {(sourcePanel?.citations ?? []).map((citation) => (
-              <article
-                key={citation.index}
-                className={cn(
-                  "rounded-md border border-border p-3",
-                  sourcePanel?.focus === citation.index && "border-brass bg-brass/10",
-                )}
-              >
-                <div className="flex items-start gap-2">
-                  <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-brass/25 text-[11px] font-semibold text-brass-foreground">
-                    {citation.index}
-                  </span>
-                  <div className="min-w-0">
-                    <h3 className="font-serif text-sm font-semibold">
-                      {citation.actName}
-                      {citation.year ? `, ${citation.year}` : ""}
-                    </h3>
-                    {citation.section && (
-                      <p className="text-xs text-muted-foreground">Section {citation.section}</p>
-                    )}
-                    <p className="text-xs text-muted-foreground">
-                      {citation.origin === "corpus"
-                        ? "Local indexed legal database"
-                        : citation.origin === "webscrape"
-                          ? "Indian Kanoon web source"
-                          : "India Code register"}
-                    </p>
+          <div className="space-y-4 px-4 py-5 pb-10">
+            {(sourcePanel?.citations ?? []).map((citation) => {
+              const isFocused = sourcePanel?.focus === citation.index;
+              return (
+                <article
+                  key={citation.index}
+                  className={cn(
+                    "rounded-xl border border-border bg-card p-4 shadow-2xs transition-colors",
+                    isFocused && "border-brass bg-brass/10 ring-2 ring-brass/25",
+                  )}
+                >
+                  <div className="flex items-start gap-3">
+                    <span className="mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-md border border-brass/50 bg-brass/20 font-mono text-xs font-semibold text-brass-foreground dark:text-brass">
+                      {citation.index}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <h3 className="font-serif text-base font-semibold leading-snug text-foreground">
+                        {citation.actName}
+                        {citation.year ? `, ${citation.year}` : ""}
+                      </h3>
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                        {citation.section && (
+                          <Badge variant="secondary" className="font-mono text-[10.5px]">
+                            Section {citation.section}
+                          </Badge>
+                        )}
+                        <Badge variant="outline" className="text-[10.5px]">
+                          {citation.origin === "corpus"
+                            ? "Local indexed legal database"
+                            : citation.origin === "webscrape"
+                              ? "Indian Kanoon web source"
+                              : "India Code register"}
+                        </Badge>
+                      </div>
+                    </div>
                   </div>
-                </div>
-                <p className="mt-2 whitespace-pre-wrap text-xs leading-relaxed text-foreground/80">
-                  {citation.excerpt}
-                </p>
-                {citation.sourceUrl && (
-                  <a
-                    href={citation.sourceUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="mt-2 inline-flex items-center gap-1 text-xs text-primary hover:underline"
-                  >
-                    Open source <ExternalLink className="size-3" />
-                  </a>
-                )}
-              </article>
-            ))}
+                  <div className="mt-3 rounded-lg border border-border/70 bg-muted/40 p-3 text-xs leading-relaxed text-foreground/90 whitespace-pre-wrap">
+                    {citation.excerpt}
+                  </div>
+                  {citation.sourceUrl && (
+                    <a
+                      href={citation.sourceUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="mt-3 inline-flex items-center gap-1.5 text-xs font-medium text-primary hover:underline dark:text-brass"
+                    >
+                      Open official reference <ExternalLink className="size-3" />
+                    </a>
+                  )}
+                </article>
+              );
+            })}
             {sourcePanel?.citations.length === 0 && (
               <p className="text-sm text-muted-foreground">
-                This answer was general guidance with no matching statutory passage.
+                This response was informational guidance with no matching statutory excerpt.
               </p>
             )}
           </div>
         </SheetContent>
       </Sheet>
 
-      {/* Delete single thread confirmation dialog */}
-      <AlertDialog open={Boolean(deleteConfirm)} onOpenChange={(open) => !open && setDeleteConfirm(null)}>
+      {/* Delete Single Thread Dialog */}
+      <AlertDialog
+        open={Boolean(deleteConfirm)}
+        onOpenChange={(open) => !open && setDeleteConfirm(null)}
+      >
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Delete consultation?</AlertDialogTitle>
             <AlertDialogDescription>
-              This will permanently delete &ldquo;{deleteConfirm?.title}&rdquo; and all its messages. This action cannot be undone.
+              This will permanently delete &ldquo;{deleteConfirm?.title}&rdquo; and all its
+              messages. This action cannot be undone.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -1018,13 +1296,14 @@ function ChatPage() {
         </AlertDialogContent>
       </AlertDialog>
 
-      {/* Delete all threads confirmation dialog */}
+      {/* Delete All Threads Dialog */}
       <AlertDialog open={deleteAllConfirm} onOpenChange={setDeleteAllConfirm}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Delete all consultations?</AlertDialogTitle>
             <AlertDialogDescription>
-              This will permanently delete all {threadsQuery.data?.length ?? 0} consultations and their messages. This action cannot be undone.
+              This will permanently delete all {threadsQuery.data?.length ?? 0} consultations and
+              their messages. This action cannot be undone.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

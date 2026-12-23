@@ -11,6 +11,8 @@ import { useEffect, type ReactNode } from "react";
 
 import appCss from "../styles.css?url";
 import { reportLovableError } from "../lib/lovable-error-reporting";
+import { AuthDialog } from "@/components/auth-dialog";
+import { AuthProvider } from "@/components/auth-provider";
 import { LanguageProvider } from "@/components/language-provider";
 import { Toaster } from "@/components/ui/sonner";
 
@@ -79,14 +81,14 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
-      { title: "NyayaSahay — Indian legal assistant" },
+      { title: "LexAI — Indian Legal Intelligence" },
       {
         name: "description",
         content:
-          "Ask questions about Indian law, draft affidavits and notices, and understand your legal documents in your own language.",
+          "Ask questions about Indian law, draft affidavits and notices, and inspect legal documents in 12 Indian languages with statutory citations.",
       },
-      { name: "author", content: "NyayaSahay" },
-      { property: "og:title", content: "NyayaSahay — Indian legal assistant" },
+      { name: "author", content: "LexAI" },
+      { property: "og:title", content: "LexAI — Indian Legal Intelligence" },
       {
         property: "og:description",
         content:
@@ -101,7 +103,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       { rel: "preconnect", href: "https://fonts.gstatic.com", crossOrigin: "anonymous" },
       {
         rel: "stylesheet",
-        href: "https://fonts.googleapis.com/css2?family=Inter+Tight:wght@400;500;600&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600;8..60,700&display=swap",
+        href: "https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Noto+Sans+Devanagari:wght@400;500;600;700&family=Noto+Sans+Telugu:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600;8..60,700&display=swap",
       },
       { rel: "icon", href: "/chat-bg.jpg", type: "image/jpeg" },
     ],
@@ -131,11 +133,14 @@ function RootComponent() {
 
   return (
     <QueryClientProvider client={queryClient}>
-      <LanguageProvider>
-        {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
-        <Outlet />
-        <Toaster />
-      </LanguageProvider>
+      <AuthProvider>
+        <LanguageProvider>
+          {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
+          <Outlet />
+          <AuthDialog />
+          <Toaster />
+        </LanguageProvider>
+      </AuthProvider>
     </QueryClientProvider>
   );
 }

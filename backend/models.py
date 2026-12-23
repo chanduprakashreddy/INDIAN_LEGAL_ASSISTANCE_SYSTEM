@@ -40,12 +40,18 @@ class Citation(BaseModel):
     excerpt: str
     origin: Literal["corpus", "indiacode", "webscrape"]
     score: Optional[float] = None
+    documentTitle: Optional[str] = None
+    court: Optional[str] = None
+    judgmentDate: Optional[str] = None
+    documentVersion: Optional[str] = None
 
 
 class RetrievalResult(BaseModel):
     citations: list[Citation]
     context: str
     grounding: Literal["corpus", "indiacode", "webscrape", "none"]
+    retrievalStatus: str = "evidence_found"
+    statusNote: Optional[str] = None
 
 
 class ThreadSummary(BaseModel):
