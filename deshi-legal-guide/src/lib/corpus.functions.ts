@@ -42,7 +42,7 @@ export const corpusStats = createServerFn({ method: "GET" }).handler(async () =>
  * so questions and passages are always comparable.
  */
 export const importCorpusChunks = createServerFn({ method: "POST" })
-  .inputValidator((input: unknown) =>
+  .validator((input: unknown) =>
     z.object({ chunks: z.array(ChunkInput).min(1).max(40) }).parse(input),
   )
   .handler(async ({ data }) => {
@@ -112,7 +112,7 @@ export const importCorpusChunks = createServerFn({ method: "POST" })
   });
 
 export const searchCorpusChunks = createServerFn({ method: "POST" })
-  .inputValidator((input: unknown) =>
+  .validator((input: unknown) =>
     z.object({ query: z.string().min(2).max(500) }).parse(input),
   )
   .handler(async ({ data }) => {

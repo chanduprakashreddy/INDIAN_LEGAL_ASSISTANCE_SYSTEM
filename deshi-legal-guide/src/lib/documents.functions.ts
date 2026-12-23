@@ -45,7 +45,7 @@ export type StoredDocument = {
 };
 
 export const listDocuments = createServerFn({ method: "GET" })
-  .inputValidator((input: unknown) => SessionInput.parse(input))
+  .validator((input: unknown) => SessionInput.parse(input))
   .handler(async ({ data }): Promise<StoredDocument[]> => {
     try {
       const response = await fetch(
@@ -73,7 +73,7 @@ export const listDocuments = createServerFn({ method: "GET" })
   });
 
 export const analyseDocument = createServerFn({ method: "POST" })
-  .inputValidator((input: unknown) =>
+  .validator((input: unknown) =>
     SessionInput.extend({
       fileName: z.string().min(1).max(200),
       mimeType: z.string().min(3).max(120),
@@ -126,7 +126,7 @@ export const analyseDocument = createServerFn({ method: "POST" })
   });
 
 export const enhanceDocumentScan = createServerFn({ method: "POST" })
-  .inputValidator((input: unknown) =>
+  .validator((input: unknown) =>
     SessionInput.extend({ documentId: z.string() }).parse(input),
   )
   .handler(async () => {
@@ -135,7 +135,7 @@ export const enhanceDocumentScan = createServerFn({ method: "POST" })
   });
 
 export const generateDocument = createServerFn({ method: "POST" })
-  .inputValidator((input: unknown) =>
+  .validator((input: unknown) =>
     SessionInput.extend({
       docType: z.string().min(2).max(60),
       language: z.string().min(2).max(5).default("en"),
@@ -173,14 +173,14 @@ export const generateDocument = createServerFn({ method: "POST" })
   });
 
 export const listGeneratedDocuments = createServerFn({ method: "GET" })
-  .inputValidator((input: unknown) => SessionInput.parse(input))
+  .validator((input: unknown) => SessionInput.parse(input))
   .handler(async () => {
     // Generated documents are now handled inline — not stored separately
     return [];
   });
 
 export const updateGeneratedDocument = createServerFn({ method: "POST" })
-  .inputValidator((input: unknown) =>
+  .validator((input: unknown) =>
     SessionInput.extend({
       id: z.string(),
       content: z.string().min(1).max(60000),

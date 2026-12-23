@@ -16,7 +16,7 @@ function authHeaders(accessToken?: string | null): Record<string, string> {
 }
 
 export const listThreads = createServerFn({ method: "GET" })
-  .inputValidator((input: unknown) => SessionInput.parse(input))
+  .validator((input: unknown) => SessionInput.parse(input))
   .handler(async ({ data }): Promise<ThreadSummary[]> => {
     try {
       const response = await fetch(
@@ -33,7 +33,7 @@ export const listThreads = createServerFn({ method: "GET" })
   });
 
 export const getThread = createServerFn({ method: "GET" })
-  .inputValidator((input: unknown) =>
+  .validator((input: unknown) =>
     SessionInput.extend({ threadId: z.string().min(1) }).parse(input),
   )
   .handler(async ({ data }): Promise<{ thread: ThreadSummary; turns: ChatTurn[] } | null> => {
@@ -56,7 +56,7 @@ export const getThread = createServerFn({ method: "GET" })
   });
 
 export const deleteThread = createServerFn({ method: "POST" })
-  .inputValidator((input: unknown) =>
+  .validator((input: unknown) =>
     SessionInput.extend({ threadId: z.string().min(1) }).parse(input),
   )
   .handler(async ({ data }) => {
@@ -76,7 +76,7 @@ export const deleteThread = createServerFn({ method: "POST" })
   });
 
 export const translateText = createServerFn({ method: "POST" })
-  .inputValidator((input: unknown) =>
+  .validator((input: unknown) =>
     z
       .object({ text: z.string().min(1).max(20000), language: z.string().min(2).max(5) })
       .parse(input),
