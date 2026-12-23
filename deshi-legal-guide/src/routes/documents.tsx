@@ -64,13 +64,13 @@ const BACKEND_URL =
 export const Route = createFileRoute("/documents")({
   head: () => ({
     meta: [
-      { title: "Document Intelligence — NyayaSahay" },
+      { title: "Document Intelligence — LexAI" },
       {
         name: "description",
         content:
           "AI-powered document generation, enhancement, restoration, analysis, authenticity assessment, and comparison for Indian legal documents.",
       },
-      { property: "og:title", content: "Document Intelligence — NyayaSahay" },
+      { property: "og:title", content: "Document Intelligence — LexAI" },
       {
         property: "og:description",
         content:
@@ -122,12 +122,37 @@ type DocumentAnalysisData = {
   tables?: { page: number; rows: string[][] }[];
   legal_clauses?: { clause_type: string; present: boolean; excerpt: string }[];
   relationships?: { source: string; relation: string; target: string; page: number }[];
-  inconsistencies?: { type: string; severity: string; description: string; evidence: string; explanation: string }[];
+  inconsistencies?: {
+    type: string;
+    severity: string;
+    description: string;
+    evidence: string;
+    explanation: string;
+  }[];
   completeness?: { missing_elements: string[]; status: string };
-  important_findings?: { title: string; detail: string; page: number; evidence: string; importance: string }[];
-  rag_legal_references?: { actName: string; section?: string | null; year?: number | null; origin: string; excerpt: string; sourceUrl?: string | null }[];
+  important_findings?: {
+    title: string;
+    detail: string;
+    page: number;
+    evidence: string;
+    importance: string;
+  }[];
+  rag_legal_references?: {
+    actName: string;
+    section?: string | null;
+    year?: number | null;
+    origin: string;
+    excerpt: string;
+    sourceUrl?: string | null;
+  }[];
   limitations?: string[];
-  page_previews?: { page_number: number; is_scanned: boolean; preview_url?: string | null; table_count: number; image_count: number }[];
+  page_previews?: {
+    page_number: number;
+    is_scanned: boolean;
+    preview_url?: string | null;
+    table_count: number;
+    image_count: number;
+  }[];
   report_download_url?: string | null;
 };
 
@@ -148,7 +173,10 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-async function uploadFile(file: File, sessionId: string): Promise<{ id: string; filename: string; mimeType: string }> {
+async function uploadFile(
+  file: File,
+  sessionId: string,
+): Promise<{ id: string; filename: string; mimeType: string }> {
   const formData = new FormData();
   formData.append("file", file);
   formData.append("sessionId", sessionId);
@@ -175,7 +203,10 @@ async function downloadExport(content: string, title: string, type: "pdf" | "doc
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  const safeName = title.replace(/[^a-zA-Z0-9_\-\s]/g, "").trim().replace(/\s+/g, "_");
+  const safeName = title
+    .replace(/[^a-zA-Z0-9_\-\s]/g, "")
+    .trim()
+    .replace(/\s+/g, "_");
   a.download = `${safeName || "document"}.${type}`;
   document.body.appendChild(a);
   a.click();
@@ -261,8 +292,12 @@ function VisualComparisonViewer({
               </Button>
             </>
           )}
-          <Badge variant={current.status === "failed" ? "destructive" : "secondary"} className="text-[11px]">
-            {current.kind.replace("_", " ")} · {current.verdict ? current.verdict.replace(/_/g, " ") : current.status}
+          <Badge
+            variant={current.status === "failed" ? "destructive" : "secondary"}
+            className="text-[11px]"
+          >
+            {current.kind.replace("_", " ")} ·{" "}
+            {current.verdict ? current.verdict.replace(/_/g, " ") : current.status}
           </Badge>
         </div>
 
@@ -321,8 +356,12 @@ function VisualComparisonViewer({
       {viewMode === "slider" && origUrl && procUrl ? (
         <div className="space-y-3 rounded-md border border-border bg-muted/20 p-3">
           <div className="flex items-center justify-between text-xs">
-            <span className="font-semibold text-muted-foreground">◀ Original ({100 - splitPct}%)</span>
-            <span className="font-semibold text-primary">{processedLabel} ({splitPct}%) ▶</span>
+            <span className="font-semibold text-muted-foreground">
+              ◀ Original ({100 - splitPct}%)
+            </span>
+            <span className="font-semibold text-primary">
+              {processedLabel} ({splitPct}%) ▶
+            </span>
           </div>
           <div className="relative mx-auto max-h-[30rem] overflow-hidden rounded border border-border bg-background select-none">
             <img
@@ -369,7 +408,9 @@ function VisualComparisonViewer({
                   className="mx-auto block h-auto rounded object-contain"
                 />
               ) : (
-                <p className="py-10 text-center text-xs text-muted-foreground">Preview unavailable</p>
+                <p className="py-10 text-center text-xs text-muted-foreground">
+                  Preview unavailable
+                </p>
               )}
             </div>
           </div>
@@ -474,8 +515,7 @@ function GenerateTab() {
     mode === "template"
       ? type.fields.filter((field) => field.required && !fields[field.name]?.trim())
       : [];
-  const canGenerate =
-    mode === "freeform" ? freeText.trim().length > 10 : missing.length === 0;
+  const canGenerate = mode === "freeform" ? freeText.trim().length > 10 : missing.length === 0;
 
   return (
     <div className="grid gap-6 lg:grid-cols-[24rem_1fr]">
@@ -507,9 +547,7 @@ function GenerateTab() {
 
           {mode === "freeform" ? (
             <div className="grid gap-2">
-              <Label htmlFor="freeTextInput">
-                Describe the document you need
-              </Label>
+              <Label htmlFor="freeTextInput">Describe the document you need</Label>
               <Textarea
                 id="freeTextInput"
                 rows={6}
@@ -520,8 +558,8 @@ function GenerateTab() {
                 onChange={(e) => setFreeText(e.target.value)}
               />
               <p className="text-xs text-muted-foreground">
-                Describe what you need in plain language. The AI will identify the document
-                type, retrieve relevant legal provisions, and generate a professional draft.
+                Describe what you need in plain language. The AI will identify the document type,
+                retrieve relevant legal provisions, and generate a professional draft.
               </p>
             </div>
           ) : (
@@ -678,8 +716,8 @@ function GenerateTab() {
             <div className="flex min-h-[22rem] flex-col items-center justify-center text-center text-sm text-muted-foreground">
               <FileText className="size-8 text-primary/60" />
               <p className="mt-3 max-w-sm">
-                Describe the document you need in natural language or choose a template.
-                A RAG-powered draft will appear here for you to review and edit.
+                Describe the document you need in natural language or choose a template. A
+                RAG-powered draft will appear here for you to review and edit.
               </p>
             </div>
           )}
@@ -700,7 +738,9 @@ function RestoreEnhanceTab() {
   const [uploadedDocId, setUploadedDocId] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState(false);
 
-  const [stage, setStage] = useState<"idle" | "uploading" | "analyzing" | "processing" | "done">("idle");
+  const [stage, setStage] = useState<"idle" | "uploading" | "analyzing" | "processing" | "done">(
+    "idle",
+  );
   const [analysisResult, setAnalysisResult] = useState<AnalyzeQualityResult | null>(null);
   const [result, setResult] = useState<RestoreEnhanceResult | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -729,7 +769,15 @@ function RestoreEnhanceTab() {
       deskew: deskewEnabled,
       preserve_colors: preserveColors,
     };
-  }, [preset, denoiseIntensity, sharpenIntensity, contrastIntensity, backgroundCorrection, deskewEnabled, preserveColors]);
+  }, [
+    preset,
+    denoiseIntensity,
+    sharpenIntensity,
+    contrastIntensity,
+    backgroundCorrection,
+    deskewEnabled,
+    preserveColors,
+  ]);
 
   const handleUploadAndAnalyze = useCallback(
     async (file: File | undefined) => {
@@ -746,15 +794,18 @@ function RestoreEnhanceTab() {
         setUploadedDocId(uploaded.id);
         setStage("analyzing");
 
-        const analyzeResp = await fetch(`${BACKEND_URL}/api/document-intelligence/analyze-quality`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            sessionId,
-            documentId: uploaded.id,
-            settings: buildSettingsPayload(),
-          }),
-        });
+        const analyzeResp = await fetch(
+          `${BACKEND_URL}/api/document-intelligence/analyze-quality`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              sessionId,
+              documentId: uploaded.id,
+              settings: buildSettingsPayload(),
+            }),
+          },
+        );
         const analyzeData = await analyzeResp.json().catch(() => ({ error: "Analysis failed" }));
         if (!analyzeResp.ok || !analyzeData.success) {
           throw new Error(analyzeData.error || "Document quality analysis failed");
@@ -849,7 +900,9 @@ function RestoreEnhanceTab() {
   }, [uploadedDocId, sessionId, language, textMode, buildSettingsPayload]);
 
   const busy = stage === "uploading" || stage === "analyzing" || stage === "processing";
-  const downloadUrl = backendFileUrl(result?.output_file?.download_url || result?.download_url || result?.restored_path);
+  const downloadUrl = backendFileUrl(
+    result?.output_file?.download_url || result?.download_url || result?.restored_path,
+  );
   const activeAnalysis = result?.analysis || analysisResult?.analysis;
   const activePlan = result?.plan || analysisResult?.plan;
   const validation = result?.validation;
@@ -857,8 +910,10 @@ function RestoreEnhanceTab() {
   const conditionBadge = (cond?: string) => {
     if (!cond) return { label: "Analyzed", variant: "secondary" as const };
     if (cond === "already_clear") return { label: "Already Clear", variant: "secondary" as const };
-    if (cond === "mild_degradation") return { label: "Mild Degradation", variant: "outline" as const };
-    if (cond === "moderate_degradation") return { label: "Moderate Degradation", variant: "outline" as const };
+    if (cond === "mild_degradation")
+      return { label: "Mild Degradation", variant: "outline" as const };
+    if (cond === "moderate_degradation")
+      return { label: "Moderate Degradation", variant: "outline" as const };
     return { label: "Significant Degradation", variant: "destructive" as const };
   };
 
@@ -876,14 +931,15 @@ function RestoreEnhanceTab() {
       <Card>
         <CardHeader>
           <CardTitle className="font-serif text-base flex items-center gap-2">
-            <Wand2 className="size-5 text-primary" /> Restore &amp; Enhance (Intelligent Quality Engine)
+            <Wand2 className="size-5 text-primary" /> Restore &amp; Enhance (Intelligent Quality
+            Engine)
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
           <p className="text-sm text-muted-foreground">
-            Upload an image, PDF (digital, scanned, or mixed), or DOCX. The engine analyzes the document
-            first, creates an adaptive processing plan tailored to actual quality issues, protects text/stamps/signatures,
-            and validates the result before delivery.
+            Upload an image, PDF (digital, scanned, or mixed), or DOCX. The engine analyzes the
+            document first, creates an adaptive processing plan tailored to actual quality issues,
+            protects text/stamps/signatures, and validates the result before delivery.
           </p>
 
           <label
@@ -898,7 +954,9 @@ function RestoreEnhanceTab() {
               if (!busy) void handleUploadAndAnalyze(e.dataTransfer.files?.[0]);
             }}
             className={`flex cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed px-6 py-10 text-center transition-colors ${
-              dragActive ? "border-primary bg-primary/10" : "border-border bg-muted/30 hover:bg-muted/60"
+              dragActive
+                ? "border-primary bg-primary/10"
+                : "border-border bg-muted/30 hover:bg-muted/60"
             }`}
           >
             <input
@@ -944,7 +1002,9 @@ function RestoreEnhanceTab() {
                 <SlidersHorizontal className="size-4 text-primary" />
                 Advanced Quality Settings (Default: Automatic)
               </span>
-              <span className="text-xs text-muted-foreground">{showAdvanced ? "Hide" : "Show"}</span>
+              <span className="text-xs text-muted-foreground">
+                {showAdvanced ? "Hide" : "Show"}
+              </span>
             </button>
 
             {showAdvanced && (
@@ -960,9 +1020,15 @@ function RestoreEnhanceTab() {
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="auto">Automatic — Analyze &amp; decide selectively (Recommended)</SelectItem>
-                        <SelectItem value="conservative">Conservative — Minimal safe touch-ups</SelectItem>
-                        <SelectItem value="manual">Manual — Custom slider intensities (safety checks active)</SelectItem>
+                        <SelectItem value="auto">
+                          Automatic — Analyze &amp; decide selectively (Recommended)
+                        </SelectItem>
+                        <SelectItem value="conservative">
+                          Conservative — Minimal safe touch-ups
+                        </SelectItem>
+                        <SelectItem value="manual">
+                          Manual — Custom slider intensities (safety checks active)
+                        </SelectItem>
                       </SelectContent>
                     </Select>
                   </div>
@@ -975,7 +1041,9 @@ function RestoreEnhanceTab() {
                       </SelectTrigger>
                       <SelectContent>
                         <SelectItem value="none">None — Preserve original wording</SelectItem>
-                        <SelectItem value="basic">Basic — Grammar &amp; punctuation only</SelectItem>
+                        <SelectItem value="basic">
+                          Basic — Grammar &amp; punctuation only
+                        </SelectItem>
                         <SelectItem value="professional">Professional — Formal clarity</SelectItem>
                         <SelectItem value="legal">Legal — Legal drafting standards</SelectItem>
                       </SelectContent>
@@ -990,21 +1058,39 @@ function RestoreEnhanceTab() {
                         <span>Denoising</span>
                         <span>{denoiseIntensity}/10</span>
                       </div>
-                      <Slider value={[denoiseIntensity]} min={0} max={10} step={1} onValueChange={(v) => setDenoiseIntensity(v[0] ?? 0)} />
+                      <Slider
+                        value={[denoiseIntensity]}
+                        min={0}
+                        max={10}
+                        step={1}
+                        onValueChange={(v) => setDenoiseIntensity(v[0] ?? 0)}
+                      />
                     </div>
                     <div className="space-y-2">
                       <div className="flex justify-between text-xs">
                         <span>Sharpening</span>
                         <span>{sharpenIntensity}/10</span>
                       </div>
-                      <Slider value={[sharpenIntensity]} min={0} max={10} step={1} onValueChange={(v) => setSharpenIntensity(v[0] ?? 0)} />
+                      <Slider
+                        value={[sharpenIntensity]}
+                        min={0}
+                        max={10}
+                        step={1}
+                        onValueChange={(v) => setSharpenIntensity(v[0] ?? 0)}
+                      />
                     </div>
                     <div className="space-y-2">
                       <div className="flex justify-between text-xs">
                         <span>Contrast</span>
                         <span>{contrastIntensity}/10</span>
                       </div>
-                      <Slider value={[contrastIntensity]} min={0} max={10} step={1} onValueChange={(v) => setContrastIntensity(v[0] ?? 0)} />
+                      <Slider
+                        value={[contrastIntensity]}
+                        min={0}
+                        max={10}
+                        step={1}
+                        onValueChange={(v) => setContrastIntensity(v[0] ?? 0)}
+                      />
                     </div>
                   </div>
                 )}
@@ -1017,7 +1103,10 @@ function RestoreEnhanceTab() {
                   {preset === "manual" && (
                     <>
                       <label className="flex items-center gap-2 text-xs">
-                        <Switch checked={backgroundCorrection} onCheckedChange={setBackgroundCorrection} />
+                        <Switch
+                          checked={backgroundCorrection}
+                          onCheckedChange={setBackgroundCorrection}
+                        />
                         Illumination / shadow correction
                       </label>
                       <label className="flex items-center gap-2 text-xs">
@@ -1028,14 +1117,21 @@ function RestoreEnhanceTab() {
                   )}
                 </div>
 
-                {preset === "manual" && (denoiseIntensity >= 8 || sharpenIntensity >= 8 || contrastIntensity >= 8) && (
-                  <p className="rounded border border-yellow-300 bg-yellow-50 dark:bg-yellow-950/30 p-2 text-xs text-yellow-800 dark:text-yellow-200">
-                    ⚠️ High manual settings will still pass through the Quality Validation Gate to protect text strokes and prevent washing out.
-                  </p>
-                )}
+                {preset === "manual" &&
+                  (denoiseIntensity >= 8 || sharpenIntensity >= 8 || contrastIntensity >= 8) && (
+                    <p className="rounded border border-yellow-300 bg-yellow-50 dark:bg-yellow-950/30 p-2 text-xs text-yellow-800 dark:text-yellow-200">
+                      ⚠️ High manual settings will still pass through the Quality Validation Gate to
+                      protect text strokes and prevent washing out.
+                    </p>
+                  )}
 
                 {uploadedDocId && (
-                  <Button variant="outline" size="sm" disabled={busy} onClick={() => void handleReprocess()}>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => void handleReprocess()}
+                  >
                     <RefreshCw className="size-3.5" /> Re-run with Current Settings
                   </Button>
                 )}
@@ -1082,7 +1178,8 @@ function RestoreEnhanceTab() {
               )}
               {downloadUrl && (
                 <Button size="sm" onClick={() => window.open(downloadUrl, "_blank")}>
-                  <Download className="size-4" /> Download {result?.file_kind?.toUpperCase() || "Output"}
+                  <Download className="size-4" /> Download{" "}
+                  {result?.file_kind?.toUpperCase() || "Output"}
                 </Button>
               )}
               {(result?.enhanced_text || result?.extracted_text) && (
@@ -1151,11 +1248,14 @@ function RestoreEnhanceTab() {
                     <p className="text-xs text-muted-foreground">{activePlan.summary}</p>
                     {activePlan.selected_operations.length > 0 && (
                       <div>
-                        <p className="text-[11px] font-semibold text-primary mb-1">Selected Operations:</p>
+                        <p className="text-[11px] font-semibold text-primary mb-1">
+                          Selected Operations:
+                        </p>
                         <ul className="list-disc pl-4 space-y-1 text-xs text-muted-foreground">
                           {activePlan.selected_operations.map((op, i) => (
                             <li key={i}>
-                              <span className="font-medium text-foreground">{op.operation}</span> — {op.reason}
+                              <span className="font-medium text-foreground">{op.operation}</span> —{" "}
+                              {op.reason}
                             </li>
                           ))}
                         </ul>
@@ -1211,34 +1311,46 @@ function RestoreEnhanceTab() {
                         <span className="text-right">{validation.metrics_after.brightness}</span>
 
                         <span>Contrast Sep</span>
-                        <span className="text-right">{validation.metrics_before.contrast_separation}</span>
-                        <span className="text-right">{validation.metrics_after.contrast_separation}</span>
+                        <span className="text-right">
+                          {validation.metrics_before.contrast_separation}
+                        </span>
+                        <span className="text-right">
+                          {validation.metrics_after.contrast_separation}
+                        </span>
 
                         <span>Noise σ</span>
                         <span className="text-right">{validation.metrics_before.noise_sigma}</span>
                         <span className="text-right">{validation.metrics_after.noise_sigma}</span>
 
                         <span>Edge Crisp</span>
-                        <span className="text-right">{validation.metrics_before.edge_sharpness}</span>
-                        <span className="text-right">{validation.metrics_after.edge_sharpness}</span>
+                        <span className="text-right">
+                          {validation.metrics_before.edge_sharpness}
+                        </span>
+                        <span className="text-right">
+                          {validation.metrics_after.edge_sharpness}
+                        </span>
 
                         <span>White Clip %</span>
-                        <span className="text-right">{validation.metrics_before.clipped_white_pct}%</span>
-                        <span className="text-right">{validation.metrics_after.clipped_white_pct}%</span>
+                        <span className="text-right">
+                          {validation.metrics_before.clipped_white_pct}%
+                        </span>
+                        <span className="text-right">
+                          {validation.metrics_after.clipped_white_pct}%
+                        </span>
                       </div>
                     )}
                   </>
                 ) : (
-                  <p className="text-xs text-muted-foreground">Validation runs automatically after processing.</p>
+                  <p className="text-xs text-muted-foreground">
+                    Validation runs automatically after processing.
+                  </p>
                 )}
               </div>
             </div>
 
             {(result?.enhanced_text || result?.extracted_text) && (
               <div>
-                <h3 className="font-serif text-sm font-semibold mb-2">
-                  Extracted / Document Text
-                </h3>
+                <h3 className="font-serif text-sm font-semibold mb-2">Extracted / Document Text</h3>
                 <div className="rounded-md border border-border p-4 max-h-80 overflow-y-auto">
                   <MarkdownText content={result.enhanced_text || result.extracted_text} />
                 </div>
@@ -1379,15 +1491,22 @@ function AnalyzedDocCard({ document }: { document: StoredDocument }) {
           <CardTitle className="truncate font-serif text-base">{document.filename}</CardTitle>
           <p className="mt-1 text-xs text-muted-foreground">
             {an?.documentType ?? "Document"} · {formatBytes(document.fileSize)}
-            {an?.structure_summary?.page_count ? ` · ${an.structure_summary.page_count} page(s)` : ""}
-            {an?.structure_summary?.table_count ? ` · ${an.structure_summary.table_count} table(s)` : ""}
+            {an?.structure_summary?.page_count
+              ? ` · ${an.structure_summary.page_count} page(s)`
+              : ""}
+            {an?.structure_summary?.table_count
+              ? ` · ${an.structure_summary.table_count} table(s)`
+              : ""}
             {" · "}
             {new Date(document.createdAt).toLocaleString("en-IN")}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
           {an?.completeness && (
-            <Badge variant={an.completeness.missing_elements.length > 0 ? "outline" : "secondary"} className="text-[11px]">
+            <Badge
+              variant={an.completeness.missing_elements.length > 0 ? "outline" : "secondary"}
+              className="text-[11px]"
+            >
               {an.completeness.status}
             </Badge>
           )}
@@ -1438,7 +1557,10 @@ function AnalyzedDocCard({ document }: { document: StoredDocument }) {
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-semibold text-sm">{f.title}</span>
                     <div className="flex items-center gap-1.5">
-                      <Badge variant={f.importance === "high" ? "destructive" : "secondary"} className="text-[10px]">
+                      <Badge
+                        variant={f.importance === "high" ? "destructive" : "secondary"}
+                        className="text-[10px]"
+                      >
                         {f.importance}
                       </Badge>
                       {f.page > 0 && (
@@ -1523,31 +1645,37 @@ function AnalyzedDocCard({ document }: { document: StoredDocument }) {
         </div>
 
         {/* Legal Clauses, Entities, Relationships, Inconsistencies */}
-        {(an?.entities || an?.legal_clauses?.length || an?.inconsistencies?.length || an?.relationships?.length) && (
+        {(an?.entities ||
+          an?.legal_clauses?.length ||
+          an?.inconsistencies?.length ||
+          an?.relationships?.length) && (
           <div className="grid gap-4 md:grid-cols-2">
-            {an?.entities && (an.entities.amounts.length > 0 || an.entities.statutes.length > 0) && (
-              <div className="rounded-md border border-border p-3 space-y-2">
-                <h3 className="font-serif text-sm font-semibold">Extracted Figures &amp; Statutes</h3>
-                {an.entities.amounts.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5">
-                    {an.entities.amounts.slice(0, 8).map((a, i) => (
-                      <Badge key={i} variant="secondary" className="text-[11px]">
-                        {a.value} (P.{a.page})
-                      </Badge>
-                    ))}
-                  </div>
-                )}
-                {an.entities.statutes.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5">
-                    {an.entities.statutes.slice(0, 8).map((s, i) => (
-                      <Badge key={i} variant="outline" className="text-[11px]">
-                        {s.value} (P.{s.page})
-                      </Badge>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
+            {an?.entities &&
+              (an.entities.amounts.length > 0 || an.entities.statutes.length > 0) && (
+                <div className="rounded-md border border-border p-3 space-y-2">
+                  <h3 className="font-serif text-sm font-semibold">
+                    Extracted Figures &amp; Statutes
+                  </h3>
+                  {an.entities.amounts.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {an.entities.amounts.slice(0, 8).map((a, i) => (
+                        <Badge key={i} variant="secondary" className="text-[11px]">
+                          {a.value} (P.{a.page})
+                        </Badge>
+                      ))}
+                    </div>
+                  )}
+                  {an.entities.statutes.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {an.entities.statutes.slice(0, 8).map((s, i) => (
+                        <Badge key={i} variant="outline" className="text-[11px]">
+                          {s.value} (P.{s.page})
+                        </Badge>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
 
             {an?.relationships && an.relationships.length > 0 && (
               <div className="rounded-md border border-border p-3 space-y-1.5">
@@ -1555,7 +1683,8 @@ function AnalyzedDocCard({ document }: { document: StoredDocument }) {
                 <ul className="space-y-1 text-xs text-muted-foreground">
                   {an.relationships.slice(0, 6).map((rel, i) => (
                     <li key={i}>
-                      <strong>{rel.source}</strong> → <em>{rel.relation}</em> → {rel.target} (P.{rel.page})
+                      <strong>{rel.source}</strong> → <em>{rel.relation}</em> → {rel.target} (P.
+                      {rel.page})
                     </li>
                   ))}
                 </ul>
@@ -1565,14 +1694,16 @@ function AnalyzedDocCard({ document }: { document: StoredDocument }) {
         )}
 
         {/* Inconsistencies & Completeness */}
-        {((an?.inconsistencies?.length ?? 0) > 0 || (an?.completeness?.missing_elements?.length ?? 0) > 0) && (
+        {((an?.inconsistencies?.length ?? 0) > 0 ||
+          (an?.completeness?.missing_elements?.length ?? 0) > 0) && (
           <div className="rounded-md border border-yellow-300 bg-yellow-50/70 dark:border-yellow-900 dark:bg-yellow-950/30 p-3 text-xs space-y-1.5">
             <h3 className="font-serif text-sm font-semibold text-yellow-900 dark:text-yellow-200">
               Inconsistencies &amp; Completeness Checks
             </h3>
             {(an?.inconsistencies ?? []).map((inc, i) => (
               <p key={i}>
-                <strong>[{inc.severity.toUpperCase()}]</strong> {inc.description} — {inc.explanation}
+                <strong>[{inc.severity.toUpperCase()}]</strong> {inc.description} —{" "}
+                {inc.explanation}
               </p>
             ))}
             {(an?.completeness?.missing_elements ?? []).map((m, i) => (
@@ -1599,7 +1730,9 @@ function AnalyzedDocCard({ document }: { document: StoredDocument }) {
                   <div key={i} className="rounded border border-border p-2.5 text-xs">
                     <div className="flex items-center justify-between gap-2 font-semibold">
                       <span>{sec.title}</span>
-                      <Badge variant="outline" className="text-[10px]">Page {sec.page}</Badge>
+                      <Badge variant="outline" className="text-[10px]">
+                        Page {sec.page}
+                      </Badge>
                     </div>
                     <p className="mt-1 text-muted-foreground">{sec.excerpt}</p>
                   </div>
@@ -1613,13 +1746,16 @@ function AnalyzedDocCard({ document }: { document: StoredDocument }) {
         {an?.rag_legal_references && an.rag_legal_references.length > 0 && (
           <details className="rounded-md border border-primary/25 bg-primary/5 p-3">
             <summary className="cursor-pointer text-sm font-semibold text-primary">
-              Linked Statutory Context from LexAI Corpus ({an.rag_legal_references.length} — Separate from Document)
+              Linked Statutory Context from LexAI Corpus ({an.rag_legal_references.length} —
+              Separate from Document)
             </summary>
             <div className="mt-2 space-y-2 text-xs">
               {an.rag_legal_references.map((ref, i) => (
                 <div key={i} className="rounded bg-background p-2 border border-border">
                   <p className="font-semibold">
-                    {ref.actName}{ref.section ? `, Section ${ref.section}` : ""}{ref.year ? ` (${ref.year})` : ""}
+                    {ref.actName}
+                    {ref.section ? `, Section ${ref.section}` : ""}
+                    {ref.year ? ` (${ref.year})` : ""}
                   </p>
                   <p className="mt-1 text-muted-foreground">{ref.excerpt}</p>
                 </div>
@@ -1669,7 +1805,11 @@ function AnalyzedDocCard({ document }: { document: StoredDocument }) {
           module="analyze"
           title={`Ask Follow-Up Questions about ${document.filename}`}
           contextData={{ ...an, filename: document.filename, cleanedText: document.cleanedText }}
-          suggestions={["Summarize high-priority findings", "What are the deadlines & amounts?", "List potential risks or missing clauses"]}
+          suggestions={[
+            "Summarize high-priority findings",
+            "What are the deadlines & amounts?",
+            "List potential risks or missing clauses",
+          ]}
         />
       </CardContent>
     </Card>
@@ -1737,7 +1877,8 @@ function AnalyzeTab() {
         <CardContent className="space-y-3">
           <p className="text-sm text-muted-foreground">
             Upload PDFs, DOCX files, images, or text documents for complete structural parsing,
-            entity &amp; clause extraction, relationship mapping, inconsistency checks, and RAG statutory linking.
+            entity &amp; clause extraction, relationship mapping, inconsistency checks, and RAG
+            statutory linking.
           </p>
           <label className="flex cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed border-border bg-muted/30 px-6 py-10 text-center transition-colors hover:bg-muted/60">
             <input
@@ -1753,7 +1894,9 @@ function AnalyzeTab() {
               <Upload className="size-7 text-primary" />
             )}
             <span className="mt-3 text-sm font-medium">
-              {pending ? "Inspecting structure, extracting entities, and generating report…" : "Upload a document to analyze"}
+              {pending
+                ? "Inspecting structure, extracting entities, and generating report…"
+                : "Upload a document to analyze"}
             </span>
             <span className="mt-1 text-xs text-muted-foreground">
               PDF, DOCX, Image, or TXT — up to 50 MB
@@ -1797,14 +1940,11 @@ function AuthenticityTab() {
       setFileName(file.name);
       try {
         const uploaded = await uploadFile(file, sessionId);
-        const response = await fetch(
-          `${BACKEND_URL}/api/document-intelligence/authenticity`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ sessionId, documentId: uploaded.id, language }),
-          },
-        );
+        const response = await fetch(`${BACKEND_URL}/api/document-intelligence/authenticity`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ sessionId, documentId: uploaded.id, language }),
+        });
         const data = await response.json().catch(() => ({ error: "Assessment failed" }));
         if (!response.ok || !data.success) {
           throw new Error(data.error || "Assessment failed");
@@ -1859,14 +1999,15 @@ function AuthenticityTab() {
       <Card>
         <CardHeader>
           <CardTitle className="font-serif text-base flex items-center gap-2">
-            <Shield className="size-5 text-primary" /> Forensic Authenticity &amp; Signature Verification
+            <Shield className="size-5 text-primary" /> Forensic Authenticity &amp; Signature
+            Verification
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
           <p className="text-sm text-muted-foreground">
-            Upload a PDF, DOCX, or Image to run SHA-256 integrity checks, PKCS#7 digital signature &amp;
-            X.509 certificate inspection, OOXML/PDF structural forensics, Error Level Analysis (ELA),
-            and content-vs-metadata cross-checks.
+            Upload a PDF, DOCX, or Image to run SHA-256 integrity checks, PKCS#7 digital signature
+            &amp; X.509 certificate inspection, OOXML/PDF structural forensics, Error Level Analysis
+            (ELA), and content-vs-metadata cross-checks.
           </p>
           <label className="flex cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed border-border bg-muted/30 px-6 py-10 text-center transition-colors hover:bg-muted/60">
             <input
@@ -1942,23 +2083,45 @@ function AuthenticityTab() {
             {result.signature_verification && (
               <div className="rounded-md border border-border bg-muted/20 p-4 space-y-2">
                 <h3 className="font-serif text-sm font-semibold">Digital Signature Inspection</h3>
-                <p className="text-xs text-muted-foreground">{result.signature_verification.summary}</p>
+                <p className="text-xs text-muted-foreground">
+                  {result.signature_verification.summary}
+                </p>
                 {result.signature_verification.signatures.map((sig, idx) => (
-                  <div key={idx} className="rounded border border-border bg-background p-3 text-xs space-y-1">
+                  <div
+                    key={idx}
+                    className="rounded border border-border bg-background p-3 text-xs space-y-1"
+                  >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-semibold">Field: {sig.field_name}</span>
-                      <Badge variant={sig.covers_full_document ? "secondary" : "outline"} className="text-[10px]">
+                      <Badge
+                        variant={sig.covers_full_document ? "secondary" : "outline"}
+                        className="text-[10px]"
+                      >
                         {sig.covers_full_document ? "Full ByteRange" : "Partial / Unsigned"}
                       </Badge>
                     </div>
-                    {sig.signer_name && <p>Signer: <strong>{sig.signer_name}</strong></p>}
-                    {sig.coverage_note && <p className="text-muted-foreground">Coverage: {sig.coverage_note}</p>}
-                    {sig.certificate_status && <p className="text-muted-foreground">Certificate: {sig.certificate_status}</p>}
+                    {sig.signer_name && (
+                      <p>
+                        Signer: <strong>{sig.signer_name}</strong>
+                      </p>
+                    )}
+                    {sig.coverage_note && (
+                      <p className="text-muted-foreground">Coverage: {sig.coverage_note}</p>
+                    )}
+                    {sig.certificate_status && (
+                      <p className="text-muted-foreground">Certificate: {sig.certificate_status}</p>
+                    )}
                     {sig.certificates?.map((c, ci) => (
-                      <div key={ci} className="mt-1 rounded bg-muted/40 p-2 font-mono text-[11px] space-y-0.5">
+                      <div
+                        key={ci}
+                        className="mt-1 rounded bg-muted/40 p-2 font-mono text-[11px] space-y-0.5"
+                      >
                         <p>Subject: {c.subject}</p>
                         <p>Issuer: {c.issuer}</p>
-                        <p>Valid: {c.valid_from.slice(0, 10)} → {c.valid_until.slice(0, 10)} {c.expired_now ? "(EXPIRED)" : ""}</p>
+                        <p>
+                          Valid: {c.valid_from.slice(0, 10)} → {c.valid_until.slice(0, 10)}{" "}
+                          {c.expired_now ? "(EXPIRED)" : ""}
+                        </p>
                       </div>
                     ))}
                   </div>
@@ -1981,28 +2144,32 @@ function AuthenticityTab() {
                   </div>
                   <div>
                     <span className="text-muted-foreground">Size: </span>
-                    <span className="font-medium">{formatBytes(result.document_info.file_size)}</span>
+                    <span className="font-medium">
+                      {formatBytes(result.document_info.file_size)}
+                    </span>
                   </div>
                   <div>
                     <span className="text-muted-foreground">SHA-256: </span>
                     <span className="font-mono break-all">{result.document_info.sha256}</span>
                   </div>
                 </div>
-                {result.document_info.metadata && Object.keys(result.document_info.metadata).length > 0 && (
-                  <details className="pt-2">
-                    <summary className="cursor-pointer text-xs font-medium text-primary">
-                      View extracted metadata ({Object.keys(result.document_info.metadata).length} fields)
-                    </summary>
-                    <div className="mt-2 grid gap-1.5 text-xs sm:grid-cols-2">
-                      {Object.entries(result.document_info.metadata).map(([k, v]) => (
-                        <div key={k} className="truncate">
-                          <span className="text-muted-foreground">{k}: </span>
-                          <span className="font-mono">{String(v)}</span>
-                        </div>
-                      ))}
-                    </div>
-                  </details>
-                )}
+                {result.document_info.metadata &&
+                  Object.keys(result.document_info.metadata).length > 0 && (
+                    <details className="pt-2">
+                      <summary className="cursor-pointer text-xs font-medium text-primary">
+                        View extracted metadata ({Object.keys(result.document_info.metadata).length}{" "}
+                        fields)
+                      </summary>
+                      <div className="mt-2 grid gap-1.5 text-xs sm:grid-cols-2">
+                        {Object.entries(result.document_info.metadata).map(([k, v]) => (
+                          <div key={k} className="truncate">
+                            <span className="text-muted-foreground">{k}: </span>
+                            <span className="font-mono">{String(v)}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </details>
+                  )}
               </div>
             )}
 
@@ -2014,10 +2181,15 @@ function AuthenticityTab() {
                 </summary>
                 <div className="mt-3 space-y-2">
                   <p className="text-xs text-muted-foreground">
-                    Highlights JPEG compression error-level residuals. Bright spots around crisp text or stamps are normal;
-                    sharp isolated rectangular patches can merit closer inspection.
+                    Highlights JPEG compression error-level residuals. Bright spots around crisp
+                    text or stamps are normal; sharp isolated rectangular patches can merit closer
+                    inspection.
                   </p>
-                  <img src={elaUrl} alt="ELA Heatmap" className="mx-auto max-h-80 rounded border border-border object-contain" />
+                  <img
+                    src={elaUrl}
+                    alt="ELA Heatmap"
+                    className="mx-auto max-h-80 rounded border border-border object-contain"
+                  />
                 </div>
               </details>
             )}
@@ -2028,24 +2200,34 @@ function AuthenticityTab() {
                 <h3 className="font-serif text-sm font-semibold mb-2">Verification Checks</h3>
                 <div className="space-y-2">
                   {result.checks.map((chk, idx) => (
-                    <div key={idx} className="flex items-start gap-2.5 rounded-md border border-border p-3">
+                    <div
+                      key={idx}
+                      className="flex items-start gap-2.5 rounded-md border border-border p-3"
+                    >
                       {checkIcon(chk.status)}
                       <div className="min-w-0 flex-1 space-y-0.5">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="text-sm font-medium">{chk.name}</span>
-                          <Badge variant={chk.status === "warning" ? "destructive" : "secondary"} className="text-[11px]">
+                          <Badge
+                            variant={chk.status === "warning" ? "destructive" : "secondary"}
+                            className="text-[11px]"
+                          >
                             {chk.result}
                           </Badge>
                         </div>
                         {chk.inspected && (
-                          <p className="text-[11px] text-muted-foreground"><strong>Inspected:</strong> {chk.inspected}</p>
+                          <p className="text-[11px] text-muted-foreground">
+                            <strong>Inspected:</strong> {chk.inspected}
+                          </p>
                         )}
                         <p className="text-xs text-muted-foreground">{chk.explanation}</p>
                         {chk.evidence && (
                           <p className="font-mono text-[11px] text-foreground/75">{chk.evidence}</p>
                         )}
                         {chk.limitation && (
-                          <p className="text-[11px] italic text-muted-foreground">Limitation: {chk.limitation}</p>
+                          <p className="text-[11px] italic text-muted-foreground">
+                            Limitation: {chk.limitation}
+                          </p>
                         )}
                       </div>
                     </div>
@@ -2125,7 +2307,9 @@ function AuthenticityTab() {
             {/* 7. Recommendations & Limitations */}
             {result.recommendations && result.recommendations.length > 0 && (
               <div>
-                <h3 className="font-serif text-sm font-semibold mb-2">Recommended Verification Steps</h3>
+                <h3 className="font-serif text-sm font-semibold mb-2">
+                  Recommended Verification Steps
+                </h3>
                 <ul className="list-disc space-y-1 pl-4 text-sm text-muted-foreground">
                   {result.recommendations.map((rec, i) => (
                     <li key={i}>{rec}</li>
@@ -2150,7 +2334,11 @@ function AuthenticityTab() {
               module="authenticity"
               title="Ask About Authenticity & Forensic Findings"
               contextData={result as unknown as Record<string, unknown>}
-              suggestions={["Explain finding #1", "Explain the verification status", "What did digital signature inspection find?"]}
+              suggestions={[
+                "Explain finding #1",
+                "Explain the verification status",
+                "What did digital signature inspection find?",
+              ]}
             />
           </CardContent>
         </Card>
@@ -2169,7 +2357,9 @@ function CompareTab() {
   const [file2, setFile2] = useState<File | null>(null);
   const [result, setResult] = useState<CompareResult | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [changeFilter, setChangeFilter] = useState<"all" | "high" | "moved" | "added" | "removed">("all");
+  const [changeFilter, setChangeFilter] = useState<"all" | "high" | "moved" | "added" | "removed">(
+    "all",
+  );
 
   const handleCompare = useCallback(async () => {
     if (!file1 || !file2 || !sessionId) return;
@@ -2207,9 +2397,12 @@ function CompareTab() {
   }, [file1, file2, sessionId, language]);
 
   const changeColor = (type: string) => {
-    if (type === "added") return "border-green-200 bg-green-50 dark:border-green-900 dark:bg-green-950/30";
-    if (type === "removed") return "border-red-200 bg-red-50 dark:border-red-900 dark:bg-red-950/30";
-    if (type === "moved") return "border-blue-200 bg-blue-50 dark:border-blue-900 dark:bg-blue-950/30";
+    if (type === "added")
+      return "border-green-200 bg-green-50 dark:border-green-900 dark:bg-green-950/30";
+    if (type === "removed")
+      return "border-red-200 bg-red-50 dark:border-red-900 dark:bg-red-950/30";
+    if (type === "moved")
+      return "border-blue-200 bg-blue-50 dark:border-blue-900 dark:bg-blue-950/30";
     return "border-yellow-200 bg-yellow-50 dark:border-yellow-900 dark:bg-yellow-950/30";
   };
 
@@ -2234,8 +2427,8 @@ function CompareTab() {
         </CardHeader>
         <CardContent className="space-y-4">
           <p className="text-sm text-muted-foreground">
-            Upload two PDFs, two DOCX files, two Images, or text documents for word-level, moved-clause,
-            table-cell, aligned visual diff, and semantic legal change comparison.
+            Upload two PDFs, two DOCX files, two Images, or text documents for word-level,
+            moved-clause, table-cell, aligned visual diff, and semantic legal change comparison.
           </p>
           <div className="grid gap-4 sm:grid-cols-2">
             <label className="flex cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed border-border bg-muted/30 p-6 text-center transition-colors hover:bg-muted/60">
@@ -2326,7 +2519,8 @@ function CompareTab() {
               <div className="rounded-md border border-border p-3 text-center">
                 <p className="text-xs text-muted-foreground">Similarity</p>
                 <p className="text-2xl font-bold text-primary">
-                  {result.similarity_percentage ?? Math.round((result.similarity_score ?? 0) * 100)}%
+                  {result.similarity_percentage ?? Math.round((result.similarity_score ?? 0) * 100)}
+                  %
                 </p>
               </div>
               <div className="rounded-md border border-border p-3 text-center">
@@ -2355,9 +2549,7 @@ function CompareTab() {
               </div>
               <div className="rounded-md border border-border p-3 text-center">
                 <p className="text-xs text-muted-foreground">Table Diffs</p>
-                <p className="text-2xl font-bold">
-                  {result.table_changes?.length ?? 0}
-                </p>
+                <p className="text-2xl font-bold">{result.table_changes?.length ?? 0}</p>
               </div>
             </div>
 
@@ -2373,13 +2565,19 @@ function CompareTab() {
             {(preview1Url || preview2Url || visualDiffUrl) && (
               <div className="space-y-2">
                 <h3 className="font-serif text-sm font-semibold">Visual Side-by-Side Comparison</h3>
-                <div className={`grid gap-4 ${visualDiffUrl ? "md:grid-cols-3" : "md:grid-cols-2"}`}>
+                <div
+                  className={`grid gap-4 ${visualDiffUrl ? "md:grid-cols-3" : "md:grid-cols-2"}`}
+                >
                   {preview1Url && (
                     <div className="rounded-md border border-border p-2">
                       <p className="mb-1 text-xs font-medium text-muted-foreground truncate">
                         {result.document1?.filename}
                       </p>
-                      <img src={preview1Url} alt="Document 1" className="max-h-72 mx-auto rounded object-contain" />
+                      <img
+                        src={preview1Url}
+                        alt="Document 1"
+                        className="max-h-72 mx-auto rounded object-contain"
+                      />
                     </div>
                   )}
                   {preview2Url && (
@@ -2387,7 +2585,11 @@ function CompareTab() {
                       <p className="mb-1 text-xs font-medium text-muted-foreground truncate">
                         {result.document2?.filename}
                       </p>
-                      <img src={preview2Url} alt="Document 2" className="max-h-72 mx-auto rounded object-contain" />
+                      <img
+                        src={preview2Url}
+                        alt="Document 2"
+                        className="max-h-72 mx-auto rounded object-contain"
+                      />
                     </div>
                   )}
                   {visualDiffUrl && (
@@ -2395,7 +2597,11 @@ function CompareTab() {
                       <p className="mb-1 text-xs font-medium text-primary">
                         Aligned Visual Difference Overlay
                       </p>
-                      <img src={visualDiffUrl} alt="Visual Diff" className="max-h-72 mx-auto rounded object-contain" />
+                      <img
+                        src={visualDiffUrl}
+                        alt="Visual Diff"
+                        className="max-h-72 mx-auto rounded object-contain"
+                      />
                     </div>
                   )}
                 </div>
@@ -2468,10 +2674,7 @@ function CompareTab() {
                 </div>
                 <div className="space-y-2 max-h-[30rem] overflow-y-auto">
                   {filteredChanges.map((change, i) => (
-                    <div
-                      key={i}
-                      className={`rounded-md border p-3 ${changeColor(change.type)}`}
-                    >
+                    <div key={i} className={`rounded-md border p-3 ${changeColor(change.type)}`}>
                       <div className="flex flex-wrap items-center gap-2 mb-1">
                         <Badge variant="outline" className="text-[10px]">
                           {change.type}
@@ -2488,7 +2691,9 @@ function CompareTab() {
                           </Badge>
                         )}
                         {change.location && (
-                          <span className="text-[11px] text-muted-foreground">{change.location}</span>
+                          <span className="text-[11px] text-muted-foreground">
+                            {change.location}
+                          </span>
                         )}
                       </div>
                       <p className="text-sm">{change.description}</p>
@@ -2498,11 +2703,17 @@ function CompareTab() {
                         <div className="mt-2 rounded bg-background/80 p-2.5 text-xs leading-relaxed">
                           {change.inline_diff.map((tok, ti) =>
                             tok.op === "delete" ? (
-                              <del key={ti} className="bg-red-200/80 dark:bg-red-900/60 px-0.5 text-red-900 dark:text-red-100">
+                              <del
+                                key={ti}
+                                className="bg-red-200/80 dark:bg-red-900/60 px-0.5 text-red-900 dark:text-red-100"
+                              >
                                 {tok.text}
                               </del>
                             ) : tok.op === "insert" ? (
-                              <ins key={ti} className="bg-green-200/80 dark:bg-green-900/60 px-0.5 text-green-900 dark:text-green-100 no-underline">
+                              <ins
+                                key={ti}
+                                className="bg-green-200/80 dark:bg-green-900/60 px-0.5 text-green-900 dark:text-green-100 no-underline"
+                              >
                                 {tok.text}
                               </ins>
                             ) : (
@@ -2552,9 +2763,15 @@ function CompareTab() {
                     <tbody>
                       {result.table_changes.map((tc, i) => (
                         <tr key={i} className="border-t border-border">
-                          <td className="p-2 font-mono">T{tc.table_index} R{tc.row}C{tc.col}</td>
-                          <td className="p-2 text-red-700 dark:text-red-300">{tc.original || "—"}</td>
-                          <td className="p-2 text-green-700 dark:text-green-300">{tc.modified || "—"}</td>
+                          <td className="p-2 font-mono">
+                            T{tc.table_index} R{tc.row}C{tc.col}
+                          </td>
+                          <td className="p-2 text-red-700 dark:text-red-300">
+                            {tc.original || "—"}
+                          </td>
+                          <td className="p-2 text-green-700 dark:text-green-300">
+                            {tc.modified || "—"}
+                          </td>
                         </tr>
                       ))}
                     </tbody>
@@ -2566,7 +2783,9 @@ function CompareTab() {
             {/* 5. Semantic Analysis */}
             {result.semantic_analysis && (
               <div>
-                <h3 className="font-serif text-sm font-semibold mb-2">Legal Semantic Interpretation</h3>
+                <h3 className="font-serif text-sm font-semibold mb-2">
+                  Legal Semantic Interpretation
+                </h3>
                 <div className="rounded-md border border-border p-4">
                   <MarkdownText content={result.semantic_analysis} />
                 </div>
@@ -2577,7 +2796,11 @@ function CompareTab() {
               module="compare"
               title="Ask About Document Differences"
               contextData={result as unknown as Record<string, unknown>}
-              suggestions={["What changed between the documents?", "Explain high-significance changes", "Summarize table or amount changes"]}
+              suggestions={[
+                "What changed between the documents?",
+                "Explain high-significance changes",
+                "Summarize table or amount changes",
+              ]}
             />
           </CardContent>
         </Card>
@@ -2591,52 +2814,72 @@ function CompareTab() {
 function DocumentsPage() {
   return (
     <AppShell>
-      <div className="mx-auto w-full max-w-7xl px-4 py-8 sm:px-6">
-        <div className="flex flex-wrap items-end justify-between gap-3">
-          <div>
-            <h1 className="text-3xl font-semibold">Document Intelligence</h1>
-            <p className="mt-1 text-sm text-muted-foreground">
-              AI-powered document generation, enhancement, restoration, analysis,
-              authenticity verification, and comparison. Also available in Chat.
-            </p>
+      <div className="paper min-h-full">
+        <div className="mx-auto w-full max-w-7xl px-4 py-8 sm:px-6">
+          <div className="flex flex-wrap items-end justify-between gap-4 rounded-2xl border border-border bg-card/95 p-6 shadow-xs">
+            <div>
+              <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-brass-foreground dark:text-brass">
+                Document Intelligence Studio
+              </p>
+              <h1 className="mt-1 text-3xl font-semibold text-foreground">Document Intelligence</h1>
+              <p className="mt-1.5 max-w-2xl text-sm text-muted-foreground">
+                Generate legal drafts, restore and enhance scanned papers, extract deep clause and
+                entity reports, check forensic authenticity cues, and compare document revisions.
+              </p>
+            </div>
+            <LanguagePicker />
           </div>
-          <LanguagePicker />
-        </div>
 
-        <Tabs defaultValue="generate" className="mt-8">
-          <TabsList className="flex-wrap">
-            <TabsTrigger value="generate" className="gap-1.5">
-              <Sparkles className="size-3.5" /> Generate
-            </TabsTrigger>
-            <TabsTrigger value="restore-enhance" className="gap-1.5">
-              <Wand2 className="size-3.5" /> Restore &amp; Enhance
-            </TabsTrigger>
-            <TabsTrigger value="analyze" className="gap-1.5">
-              <FileSearch className="size-3.5" /> Analyze
-            </TabsTrigger>
-            <TabsTrigger value="authenticity" className="gap-1.5">
-              <Shield className="size-3.5" /> Authenticity
-            </TabsTrigger>
-            <TabsTrigger value="compare" className="gap-1.5">
-              <ArrowLeftRight className="size-3.5" /> Compare
-            </TabsTrigger>
-          </TabsList>
-          <TabsContent value="generate" className="mt-6">
-            <GenerateTab />
-          </TabsContent>
-          <TabsContent value="restore-enhance" className="mt-6">
-            <RestoreEnhanceTab />
-          </TabsContent>
-          <TabsContent value="analyze" className="mt-6">
-            <AnalyzeTab />
-          </TabsContent>
-          <TabsContent value="authenticity" className="mt-6">
-            <AuthenticityTab />
-          </TabsContent>
-          <TabsContent value="compare" className="mt-6">
-            <CompareTab />
-          </TabsContent>
-        </Tabs>
+          <Tabs defaultValue="generate" className="mt-8">
+            <TabsList className="h-auto w-full flex-wrap justify-start gap-1.5 rounded-xl border border-border bg-card/90 p-1.5 shadow-2xs sm:w-auto">
+              <TabsTrigger
+                value="generate"
+                className="gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium data-[state=active]:bg-primary data-[state=active]:text-primary-foreground"
+              >
+                <Sparkles className="size-3.5" /> Generate
+              </TabsTrigger>
+              <TabsTrigger
+                value="restore-enhance"
+                className="gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium data-[state=active]:bg-primary data-[state=active]:text-primary-foreground"
+              >
+                <Wand2 className="size-3.5" /> Restore &amp; Enhance
+              </TabsTrigger>
+              <TabsTrigger
+                value="analyze"
+                className="gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium data-[state=active]:bg-primary data-[state=active]:text-primary-foreground"
+              >
+                <FileSearch className="size-3.5" /> Analyze
+              </TabsTrigger>
+              <TabsTrigger
+                value="authenticity"
+                className="gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium data-[state=active]:bg-primary data-[state=active]:text-primary-foreground"
+              >
+                <Shield className="size-3.5" /> Authenticity
+              </TabsTrigger>
+              <TabsTrigger
+                value="compare"
+                className="gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium data-[state=active]:bg-primary data-[state=active]:text-primary-foreground"
+              >
+                <ArrowLeftRight className="size-3.5" /> Compare
+              </TabsTrigger>
+            </TabsList>
+            <TabsContent value="generate" className="mt-6">
+              <GenerateTab />
+            </TabsContent>
+            <TabsContent value="restore-enhance" className="mt-6">
+              <RestoreEnhanceTab />
+            </TabsContent>
+            <TabsContent value="analyze" className="mt-6">
+              <AnalyzeTab />
+            </TabsContent>
+            <TabsContent value="authenticity" className="mt-6">
+              <AuthenticityTab />
+            </TabsContent>
+            <TabsContent value="compare" className="mt-6">
+              <CompareTab />
+            </TabsContent>
+          </Tabs>
+        </div>
       </div>
     </AppShell>
   );

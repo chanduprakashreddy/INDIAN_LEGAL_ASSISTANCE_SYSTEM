@@ -4,11 +4,16 @@ import { z } from "zod";
 import type { ChatTurn, Citation, Grounding, ThreadSummary } from "./legal";
 
 const BACKEND_URL =
-  process.env["VITE_BACKEND_URL"] ||
-  process.env["BACKEND_URL"] ||
-  "http://localhost:8000";
+  process.env["VITE_BACKEND_URL"] || process.env["BACKEND_URL"] || "http://localhost:8000";
 
-const SessionInput = z.object({ sessionId: z.string().min(1) });
+const SessionInput = z.object({
+  sessionId: z.string().min(1),
+  accessToken: z.string().nullable().optional(),
+});
+
+function authHeaders(accessToken?: string | null): Record<string, string> {
+  return accessToken ? { Authorization: `Bearer ${accessToken}` } : {};
+}
 
 export const listThreads = createServerFn({ method: "GET" })
   .inputValidator((input: unknown) => SessionInput.parse(input))
@@ -16,6 +21,7 @@ export const listThreads = createServerFn({ method: "GET" })
     try {
       const response = await fetch(
         `${BACKEND_URL}/api/threads?sessionId=${encodeURIComponent(data.sessionId)}`,
+        { headers: authHeaders(data.accessToken) },
       );
       if (!response.ok) throw new Error("Could not load your consultations.");
       const rows = (await response.json()) as ThreadSummary[];
@@ -30,27 +36,24 @@ export const getThread = createServerFn({ method: "GET" })
   .inputValidator((input: unknown) =>
     SessionInput.extend({ threadId: z.string().min(1) }).parse(input),
   )
-  .handler(
-    async ({
-      data,
-    }): Promise<{ thread: ThreadSummary; turns: ChatTurn[] } | null> => {
-      try {
-        const response = await fetch(
-          `${BACKEND_URL}/api/threads/${data.threadId}?sessionId=${encodeURIComponent(data.sessionId)}`,
-        );
-        if (response.status === 404) return null;
-        if (!response.ok) throw new Error("Could not load the consultation.");
-        const result = (await response.json()) as {
-          thread: ThreadSummary;
-          turns: ChatTurn[];
-        };
-        return result;
-      } catch (error) {
-        console.error("[chat.functions] getThread failed:", error);
-        return null;
-      }
-    },
-  );
+  .handler(async ({ data }): Promise<{ thread: ThreadSummary; turns: ChatTurn[] } | null> => {
+    try {
+      const response = await fetch(
+        `${BACKEND_URL}/api/threads/${data.threadId}?sessionId=${encodeURIComponent(data.sessionId)}`,
+        { headers: authHeaders(data.accessToken) },
+      );
+      if (response.status === 404) return null;
+      if (!response.ok) throw new Error("Could not load the consultation.");
+      const result = (await response.json()) as {
+        thread: ThreadSummary;
+        turns: ChatTurn[];
+      };
+      return result;
+    } catch (error) {
+      console.error("[chat.functions] getThread failed:", error);
+      return null;
+    }
+  });
 
 export const deleteThread = createServerFn({ method: "POST" })
   .inputValidator((input: unknown) =>
@@ -60,7 +63,7 @@ export const deleteThread = createServerFn({ method: "POST" })
     try {
       const response = await fetch(
         `${BACKEND_URL}/api/threads/${data.threadId}?sessionId=${encodeURIComponent(data.sessionId)}`,
-        { method: "DELETE" },
+        { method: "DELETE", headers: authHeaders(data.accessToken) },
       );
       if (!response.ok) {
         throw new Error("Could not delete the consultation.");

@@ -5,9 +5,9 @@
 @custom-variant dark (&:is(.dark *));
 
 /*
- * NyayaSahay design system — institutional indigo with brass accents.
- * Headings use a serif face, body text a humanist sans.
- * All colours are semantic tokens; never hardcode colours in components.
+ * LexAI Design System — Sovereign Parchment, Midnight Navy & Antique Gold.
+ * Editorial serif headings paired with crisp humanist sans, Devanagari/Telugu
+ * font stacks, and restrained architectural depth.
  */
 
 @theme inline {
@@ -17,8 +17,11 @@
   --radius-xl: calc(var(--radius) + 4px);
   --radius-2xl: calc(var(--radius) + 8px);
   --radius-3xl: calc(var(--radius) + 12px);
-  --font-serif: "Source Serif 4", Georgia, serif;
-  --font-sans: "Inter Tight", system-ui, sans-serif;
+  --font-serif: "Source Serif 4", "Noto Serif Devanagari", Georgia, serif;
+  --font-sans:
+    "Plus Jakarta Sans", "Inter Tight", "Noto Sans Devanagari", "Noto Sans Telugu", system-ui,
+    sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
@@ -57,78 +60,82 @@
 }
 
 :root {
-  --radius: 0.5rem;
-  --background: oklch(0.987 0.005 85);
-  --foreground: oklch(0.22 0.03 268);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.22 0.03 268);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.22 0.03 268);
-  --primary: oklch(0.39 0.13 272);
-  --primary-foreground: oklch(0.985 0.01 85);
-  --secondary: oklch(0.955 0.012 270);
-  --secondary-foreground: oklch(0.32 0.08 272);
-  --muted: oklch(0.955 0.008 85);
-  --muted-foreground: oklch(0.51 0.03 268);
-  --accent: oklch(0.94 0.03 270);
-  --accent-foreground: oklch(0.32 0.09 272);
-  --brass: oklch(0.68 0.1 78);
-  --brass-foreground: oklch(0.24 0.04 78);
-  --destructive: oklch(0.55 0.2 27);
-  --destructive-foreground: oklch(0.985 0.01 85);
-  --border: oklch(0.9 0.012 270);
-  --input: oklch(0.9 0.012 270);
-  --ring: oklch(0.39 0.13 272);
-  --chart-1: oklch(0.39 0.13 272);
-  --chart-2: oklch(0.68 0.1 78);
-  --chart-3: oklch(0.55 0.11 200);
-  --chart-4: oklch(0.6 0.13 30);
-  --chart-5: oklch(0.5 0.1 150);
-  --sidebar: oklch(0.975 0.008 270);
-  --sidebar-foreground: oklch(0.22 0.03 268);
-  --sidebar-primary: oklch(0.39 0.13 272);
-  --sidebar-primary-foreground: oklch(0.985 0.01 85);
-  --sidebar-accent: oklch(0.94 0.03 270);
-  --sidebar-accent-foreground: oklch(0.32 0.09 272);
-  --sidebar-border: oklch(0.9 0.012 270);
-  --sidebar-ring: oklch(0.39 0.13 272);
+  --radius: 0.65rem;
+  /* Warm Ivory / Soft Parchment light workspace */
+  --background: #f7f5f0;
+  --foreground: #172238;
+  --card: #ffffff;
+  --card-foreground: #172238;
+  --popover: #ffffff;
+  --popover-foreground: #172238;
+  /* Deep Midnight Ink Blue primary */
+  --primary: #111c2e;
+  --primary-foreground: #f8f6f1;
+  --secondary: #ede9df;
+  --secondary-foreground: #172238;
+  --muted: #efece4;
+  --muted-foreground: #51607a;
+  --accent: #eae4d7;
+  --accent-foreground: #111c2e;
+  /* Muted Antique Gold / Champagne Bronze */
+  --brass: #c5a46d;
+  --brass-foreground: #3e2d10;
+  --destructive: #b4383c;
+  --destructive-foreground: #fdfbf8;
+  --border: #dfd8ca;
+  --input: #d8d0c0;
+  --ring: #c5a46d;
+  --chart-1: #111c2e;
+  --chart-2: #c5a46d;
+  --chart-3: #2a6f62;
+  --chart-4: #8e5b32;
+  --chart-5: #4b6587;
+  --sidebar: #f2efe8;
+  --sidebar-foreground: #172238;
+  --sidebar-primary: #111c2e;
+  --sidebar-primary-foreground: #f8f6f1;
+  --sidebar-accent: #e6dfd1;
+  --sidebar-accent-foreground: #111c2e;
+  --sidebar-border: #ddd5c6;
+  --sidebar-ring: #c5a46d;
 }
 
 .dark {
-  --background: oklch(0.17 0.025 268);
-  --foreground: oklch(0.95 0.008 85);
-  --card: oklch(0.215 0.03 268);
-  --card-foreground: oklch(0.95 0.008 85);
-  --popover: oklch(0.215 0.03 268);
-  --popover-foreground: oklch(0.95 0.008 85);
-  --primary: oklch(0.72 0.11 275);
-  --primary-foreground: oklch(0.17 0.03 268);
-  --secondary: oklch(0.27 0.035 268);
-  --secondary-foreground: oklch(0.95 0.008 85);
-  --muted: oklch(0.26 0.03 268);
-  --muted-foreground: oklch(0.71 0.025 268);
-  --accent: oklch(0.3 0.045 272);
-  --accent-foreground: oklch(0.95 0.008 85);
-  --brass: oklch(0.76 0.11 80);
-  --brass-foreground: oklch(0.2 0.04 78);
-  --destructive: oklch(0.68 0.18 25);
-  --destructive-foreground: oklch(0.17 0.03 268);
-  --border: oklch(1 0 0 / 12%);
-  --input: oklch(1 0 0 / 16%);
-  --ring: oklch(0.72 0.11 275);
-  --chart-1: oklch(0.72 0.11 275);
-  --chart-2: oklch(0.76 0.11 80);
-  --chart-3: oklch(0.68 0.1 200);
-  --chart-4: oklch(0.7 0.13 30);
-  --chart-5: oklch(0.66 0.1 150);
-  --sidebar: oklch(0.2 0.028 268);
-  --sidebar-foreground: oklch(0.95 0.008 85);
-  --sidebar-primary: oklch(0.72 0.11 275);
-  --sidebar-primary-foreground: oklch(0.17 0.03 268);
-  --sidebar-accent: oklch(0.3 0.045 272);
-  --sidebar-accent-foreground: oklch(0.95 0.008 85);
-  --sidebar-border: oklch(1 0 0 / 12%);
-  --sidebar-ring: oklch(0.72 0.11 275);
+  /* Sovereign Midnight Navy chambers */
+  --background: #0b1220;
+  --foreground: #f5f2eb;
+  --card: #111c2e;
+  --card-foreground: #f5f2eb;
+  --popover: #132035;
+  --popover-foreground: #f5f2eb;
+  --primary: #c5a46d;
+  --primary-foreground: #0b1220;
+  --secondary: #18263d;
+  --secondary-foreground: #f5f2eb;
+  --muted: #162236;
+  --muted-foreground: #a9b8c9;
+  --accent: #1c2b45;
+  --accent-foreground: #f5f2eb;
+  --brass: #c5a46d;
+  --brass-foreground: #f5e6c8;
+  --destructive: #d45b5e;
+  --destructive-foreground: #0b1220;
+  --border: rgba(169, 184, 201, 0.16);
+  --input: rgba(169, 184, 201, 0.2);
+  --ring: #c5a46d;
+  --chart-1: #c5a46d;
+  --chart-2: #a9b8c9;
+  --chart-3: #4e9f8b;
+  --chart-4: #d48d5b;
+  --chart-5: #7895b8;
+  --sidebar: #0e1728;
+  --sidebar-foreground: #f5f2eb;
+  --sidebar-primary: #c5a46d;
+  --sidebar-primary-foreground: #0b1220;
+  --sidebar-accent: #18263d;
+  --sidebar-accent-foreground: #f5f2eb;
+  --sidebar-border: rgba(169, 184, 201, 0.15);
+  --sidebar-ring: #c5a46d;
 }
 
 @layer base {
@@ -136,10 +143,15 @@
     border-color: var(--color-border);
   }
 
+  html {
+    scroll-behavior: smooth;
+  }
+
   body {
     background-color: var(--color-background);
     color: var(--color-foreground);
     font-family: var(--font-sans);
+    text-rendering: optimizeLegibility;
     -webkit-font-smoothing: antialiased;
   }
 
@@ -148,35 +160,79 @@
   h3,
   h4 {
     font-family: var(--font-serif);
-    letter-spacing: -0.01em;
+    letter-spacing: -0.015em;
+  }
+
+  /* Refined scrollbars matching LegalTech palette */
+  ::-webkit-scrollbar {
+    width: 7px;
+    height: 7px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: color-mix(in srgb, var(--muted-foreground) 26%, transparent);
+    border-radius: 999px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: color-mix(in srgb, var(--brass) 55%, transparent);
   }
 }
 
+/* Architectural paper dot grid & radial chamber illumination */
 @utility paper {
-  background-image: radial-gradient(oklch(0.39 0.13 272 / 6%) 1px,
-      transparent 1px);
-  background-size: 22px 22px;
+  background-image:
+    radial-gradient(color-mix(in srgb, var(--brass) 16%, transparent) 1px, transparent 1px),
+    radial-gradient(
+      80% 50% at 50% 0%,
+      color-mix(in srgb, var(--brass) 7%, transparent),
+      transparent 70%
+    );
+  background-size:
+    26px 26px,
+    100% 100%;
+}
+
+@utility chamber-surface {
+  background:
+    radial-gradient(900px 420px at 82% 18%, rgba(197, 164, 109, 0.14), transparent 65%),
+    radial-gradient(700px 380px at 14% 72%, rgba(58, 92, 145, 0.18), transparent 65%),
+    linear-gradient(155deg, #090f1b 0%, #0e182b 52%, #132138 100%);
 }
 
 @utility prose-legal {
-  line-height: 1.7;
+  line-height: 1.75;
+  overflow-wrap: anywhere;
 
   & h1,
   & h2,
   & h3 {
     font-family: var(--font-serif);
     font-weight: 600;
-    margin-top: 1.25em;
-    margin-bottom: 0.4em;
+    margin-top: 1.2em;
+    margin-bottom: 0.45em;
+    color: var(--foreground);
+  }
+
+  & h4 {
+    font-family: var(--font-sans);
+    font-weight: 600;
+    margin-top: 1em;
+    margin-bottom: 0.35em;
   }
 
   & p {
     margin-bottom: 0.85em;
   }
 
+  & p:last-child {
+    margin-bottom: 0;
+  }
+
   & ul,
   & ol {
-    margin: 0.5em 0 0.9em 1.2em;
+    margin: 0.5em 0 0.9em 1.35em;
   }
 
   & ul {
@@ -188,18 +244,103 @@
   }
 
   & li {
-    margin-bottom: 0.3em;
+    margin-bottom: 0.35em;
   }
 
   & strong {
     font-weight: 600;
   }
 
+  & blockquote {
+    border-left: 3px solid var(--brass);
+    padding: 0.45rem 0.9rem;
+    margin: 0.75rem 0;
+    background: color-mix(in srgb, var(--brass) 8%, transparent);
+    border-radius: 0 0.4rem 0.4rem 0;
+    font-style: italic;
+  }
+
   & code {
-    font-size: 0.9em;
+    font-family: var(--font-mono);
+    font-size: 0.86em;
     background: var(--color-muted);
-    padding: 0.1em 0.35em;
+    padding: 0.12em 0.4em;
     border-radius: 4px;
+  }
+
+  & hr {
+    border: 0;
+    border-top: 1px solid var(--border);
+    margin: 1rem 0;
+  }
+}
+
+/* Smooth ambient motion for 3D visual & message entry */
+@keyframes float-slow {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, -8px, 0);
+  }
+}
+
+@keyframes float-delayed {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, 6px, 0);
+  }
+}
+
+@keyframes spin-subtle {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes message-rise {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.animate-float-slow {
+  animation: float-slow 6.5s ease-in-out infinite;
+}
+
+.animate-float-delayed {
+  animation: float-delayed 7.5s ease-in-out 0.8s infinite;
+}
+
+.animate-spin-subtle {
+  animation: spin-subtle 58s linear infinite;
+}
+
+.animate-message-rise {
+  animation: message-rise 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .animate-float-slow,
+  .animate-float-delayed,
+  .animate-spin-subtle,
+  .animate-message-rise {
+    animation: none !important;
   }
 }
 

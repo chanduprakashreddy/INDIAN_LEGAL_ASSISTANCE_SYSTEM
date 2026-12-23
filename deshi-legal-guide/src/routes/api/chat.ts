@@ -7,9 +7,7 @@ import { createFileRoute } from "@tanstack/react-router";
  */
 
 const BACKEND_URL =
-  process.env["VITE_BACKEND_URL"] ||
-  process.env["BACKEND_URL"] ||
-  "http://localhost:8000";
+  process.env["VITE_BACKEND_URL"] || process.env["BACKEND_URL"] || "http://localhost:8000";
 
 export const Route = createFileRoute("/api/chat")({
   server: {
@@ -28,9 +26,17 @@ export const Route = createFileRoute("/api/chat")({
         try {
           console.log(`[chat proxy] Forwarding to ${BACKEND_URL}/api/chat`);
 
+          const forwardHeaders: Record<string, string> = {
+            "Content-Type": "application/json",
+          };
+          const authHeader = request.headers.get("authorization");
+          if (authHeader) {
+            forwardHeaders["Authorization"] = authHeader;
+          }
+
           const backendResponse = await fetch(`${BACKEND_URL}/api/chat`, {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: forwardHeaders,
             body: JSON.stringify(body),
           });
 
@@ -45,10 +51,10 @@ export const Route = createFileRoute("/api/chat")({
 
           if (!backendResponse.body) {
             console.error("[chat proxy] Backend returned no body");
-            return new Response(
-              JSON.stringify({ error: "Backend returned empty response" }),
-              { status: 502, headers: { "Content-Type": "application/json" } },
-            );
+            return new Response(JSON.stringify({ error: "Backend returned empty response" }), {
+              status: 502,
+              headers: { "Content-Type": "application/json" },
+            });
           }
 
           console.log("[chat proxy] Streaming response from backend...");

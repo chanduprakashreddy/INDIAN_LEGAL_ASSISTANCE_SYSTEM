@@ -28,8 +28,8 @@ export function isLanguageCode(value: string): value is LanguageCode {
 type Dictionary = Record<string, string>;
 
 const en: Dictionary = {
-  "app.name": "NyayaSahay",
-  "app.tagline": "Personal legal assistance for the Indian judicial system",
+  "app.name": "LexAI",
+  "app.tagline": "AI-powered multilingual intelligence for Indian law",
   "nav.home": "Home",
   "nav.chat": "Consult",
   "nav.documents": "Documents",
@@ -153,8 +153,7 @@ const translations: Record<string, Dictionary> = {
     "chat.sources": "ಮೂಲಗಳು",
     "chat.thinking": "ಕಾನೂನನ್ನು ಪರಿಶೀಲಿಸುತ್ತಿದ್ದೇನೆ…",
     "chat.language": "ಉತ್ತರದ ಭಾಷೆ",
-    "disclaimer.short":
-      "ಇದು ಭಾರತೀಯ ಕಾನೂನು ಆಧಾರಿತ ಮಾಹಿತಿ ಮಾತ್ರ; ವಕೀಲರ ಸಲಹೆಗೆ ಪರ್ಯಾಯವಲ್ಲ.",
+    "disclaimer.short": "ಇದು ಭಾರತೀಯ ಕಾನೂನು ಆಧಾರಿತ ಮಾಹಿತಿ ಮಾತ್ರ; ವಕೀಲರ ಸಲಹೆಗೆ ಪರ್ಯಾಯವಲ್ಲ.",
     "documents.generate": "ದಾಖಲೆ ರಚಿಸಿ",
     "documents.explain": "ದಾಖಲೆ ವಿವರಿಸಿ",
     "documents.enhance": "ಸ್ಕ್ಯಾನ್ ಸುಧಾರಿಸಿ",
@@ -177,8 +176,7 @@ const translations: Record<string, Dictionary> = {
     "chat.sources": "সূত্র",
     "chat.thinking": "আইন পরীক্ষা করা হচ্ছে…",
     "chat.language": "উত্তরের ভাষা",
-    "disclaimer.short":
-      "এটি ভারতীয় আইনভিত্তিক তথ্য মাত্র, আইনজীবীর পরামর্শের বিকল্প নয়।",
+    "disclaimer.short": "এটি ভারতীয় আইনভিত্তিক তথ্য মাত্র, আইনজীবীর পরামর্শের বিকল্প নয়।",
     "documents.generate": "নথি তৈরি করুন",
     "documents.explain": "নথি ব্যাখ্যা করুন",
     "documents.enhance": "স্ক্যান উন্নত করুন",
