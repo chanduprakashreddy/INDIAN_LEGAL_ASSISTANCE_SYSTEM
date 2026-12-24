@@ -246,8 +246,8 @@ def detect_skew_angle(img: np.ndarray) -> float:
         return 0.0
 
     angles = []
-    for line in lines:
-        x1, y1, x2, y2 = line[0]
+    for line in np.asarray(lines).reshape(-1, 4):
+        x1, y1, x2, y2 = line
         angle = math.degrees(math.atan2(y2 - y1, x2 - x1))
         if -15.0 < angle < 15.0:
             angles.append(angle)
