@@ -201,6 +201,19 @@
     linear-gradient(155deg, #090f1b 0%, #0e182b 52%, #132138 100%);
 }
 
+/* Supreme Court of India translucent chat backdrop overlay (light & dark themes) */
+.chat-sc-overlay {
+  background:
+    radial-gradient(ellipse at 50% 42%, rgba(247, 245, 240, 0.42), rgba(247, 245, 240, 0.72) 78%),
+    linear-gradient(180deg, rgba(247, 245, 240, 0.66) 0%, rgba(247, 245, 240, 0.48) 48%, rgba(247, 245, 240, 0.74) 100%);
+}
+
+.dark .chat-sc-overlay {
+  background:
+    radial-gradient(ellipse at 50% 42%, rgba(11, 18, 32, 0.48), rgba(11, 18, 32, 0.80) 80%),
+    linear-gradient(180deg, rgba(11, 18, 32, 0.74) 0%, rgba(11, 18, 32, 0.56) 48%, rgba(11, 18, 32, 0.82) 100%);
+}
+
 @utility prose-legal {
   line-height: 1.75;
   overflow-wrap: anywhere;

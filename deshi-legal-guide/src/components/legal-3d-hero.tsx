@@ -1,47 +1,133 @@
-import { BookOpen, CheckCircle2, Languages, Scale, ShieldCheck } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 /**
- * Interactive 3D Sculptural Indian Legal Visual:
- * - Architectural column colonnade silhouette (inspired by Indian high-court architecture)
- * - Stylized 24-spoke geometric Dharma-inspired brass compass ring (non-emblem)
- * - Layered 3D Constitutional Statute Volume stack with gilt foil pages
- * - Floating glassmorphic RAG citation & multilingual planes in real Z-space
+ * Interactive Pseudo-3D Lady Justice Hero Visual:
+ * - Displays the supplied Indian Lady Justice statue cutout (/lady-justice.webp)
+ * - Smooth cursor-responsive CSS perspective tilt, parallax, and depth via
+ *   requestAnimationFrame + direct DOM transform updates (zero React re-renders per frame)
+ * - Respects touch devices (no jitter while scrolling) and prefers-reduced-motion
  */
 export function Legal3DHeroScene() {
-  const [tilt, setTilt] = useState({ x: -4, y: 6 });
+  const containerRef = useRef<HTMLDivElement>(null);
+  const statueStageRef = useRef<HTMLDivElement>(null);
+  const haloRef = useRef<SVGSVGElement>(null);
+  const glowRef = useRef<HTMLDivElement>(null);
+  const [imgError, setImgError] = useState(false);
 
-  const handleMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const nx = (e.clientX - rect.left) / rect.width - 0.5;
-    const ny = (e.clientY - rect.top) / rect.height - 0.5;
-    setTilt({
-      x: Number((-ny * 10).toFixed(2)),
-      y: Number((nx * 12).toFixed(2)),
-    });
+  const targetRef = useRef({ rx: 0, ry: 0, tx: 0, ty: 0, scale: 1 });
+  const currentRef = useRef({ rx: 0, ry: 0, tx: 0, ty: 0, scale: 1 });
+  const rafRef = useRef<number | null>(null);
+  const reducedMotionRef = useRef(false);
+
+  useEffect(() => {
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    reducedMotionRef.current = mq.matches;
+    const onChange = (event: MediaQueryListEvent) => {
+      reducedMotionRef.current = event.matches;
+      if (event.matches) {
+        targetRef.current = { rx: 0, ry: 0, tx: 0, ty: 0, scale: 1 };
+        currentRef.current = { rx: 0, ry: 0, tx: 0, ty: 0, scale: 1 };
+        if (statueStageRef.current) {
+          statueStageRef.current.style.transform =
+            "translate3d(0px, 0px, 0px) rotateX(0deg) rotateY(0deg) scale(1)";
+        }
+        if (haloRef.current) {
+          haloRef.current.style.transform = "translate3d(0px, 0px, 0px)";
+        }
+        if (glowRef.current) {
+          glowRef.current.style.transform = "translate3d(0px, 0px, 0px)";
+        }
+      }
+    };
+    mq.addEventListener("change", onChange);
+    return () => {
+      mq.removeEventListener("change", onChange);
+      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+    };
+  }, []);
+
+  const startLoop = () => {
+    if (rafRef.current !== null) return;
+    const step = () => {
+      const c = currentRef.current;
+      const t = targetRef.current;
+      const ease = 0.12;
+
+      c.rx += (t.rx - c.rx) * ease;
+      c.ry += (t.ry - c.ry) * ease;
+      c.tx += (t.tx - c.tx) * ease;
+      c.ty += (t.ty - c.ty) * ease;
+      c.scale += (t.scale - c.scale) * ease;
+
+      if (statueStageRef.current) {
+        statueStageRef.current.style.transform = `translate3d(${c.tx.toFixed(2)}px, ${c.ty.toFixed(2)}px, 0px) rotateX(${c.rx.toFixed(2)}deg) rotateY(${c.ry.toFixed(2)}deg) scale(${c.scale.toFixed(4)})`;
+      }
+      if (haloRef.current) {
+        haloRef.current.style.transform = `translate3d(${(-c.tx * 0.45).toFixed(2)}px, ${(-c.ty * 0.45).toFixed(2)}px, 0px)`;
+      }
+      if (glowRef.current) {
+        glowRef.current.style.transform = `translate3d(${(c.tx * 0.8).toFixed(2)}px, ${(c.ty * 0.8).toFixed(2)}px, 0px)`;
+      }
+
+      const settled =
+        Math.abs(t.rx - c.rx) < 0.02 &&
+        Math.abs(t.ry - c.ry) < 0.02 &&
+        Math.abs(t.tx - c.tx) < 0.05 &&
+        Math.abs(t.ty - c.ty) < 0.05 &&
+        Math.abs(t.scale - c.scale) < 0.001;
+
+      if (settled) {
+        rafRef.current = null;
+        return;
+      }
+      rafRef.current = requestAnimationFrame(step);
+    };
+    rafRef.current = requestAnimationFrame(step);
   };
 
-  const resetTilt = () => setTilt({ x: -4, y: 6 });
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (reducedMotionRef.current || e.pointerType !== "mouse") return;
+    const rect = containerRef.current?.getBoundingClientRect();
+    if (!rect || rect.width === 0 || rect.height === 0) return;
+    const nx = Math.max(-0.5, Math.min(0.5, (e.clientX - rect.left) / rect.width - 0.5));
+    const ny = Math.max(-0.5, Math.min(0.5, (e.clientY - rect.top) / rect.height - 0.5));
+
+    targetRef.current = {
+      rx: -ny * 14, // subtle upward/downward tilt (±7 deg)
+      ry: nx * 18, // subtle left/right tilt (±9 deg)
+      tx: nx * 22, // controlled horizontal parallax (±11 px)
+      ty: ny * 16, // controlled vertical parallax (±8 px)
+      scale: 1.025,
+    };
+    startLoop();
+  };
+
+  const handlePointerLeave = () => {
+    targetRef.current = { rx: 0, ry: 0, tx: 0, ty: 0, scale: 1 };
+    startLoop();
+  };
 
   return (
     <div
-      onPointerMove={handleMove}
-      onPointerLeave={resetTilt}
-      className="relative flex min-h-[380px] w-full items-center justify-center select-none sm:min-h-[460px]"
-      style={{ perspective: "1250px" }}
-      aria-label="Interactive 3D illustration representing Indian statutes and AI legal research"
+      ref={containerRef}
+      onPointerMove={handlePointerMove}
+      onPointerLeave={handlePointerLeave}
+      className="relative flex min-h-[380px] w-full items-center justify-center select-none sm:min-h-[460px] lg:min-h-[510px]"
+      style={{ perspective: "1200px" }}
+      aria-label="Interactive Lady Justice statue representing Indian law and impartial justice"
     >
-      {/* Ambient chamber glow */}
+      {/* Ambient chamber glow (subtle parallax layer) */}
       <div
-        className="pointer-events-none absolute inset-4 rounded-full blur-3xl"
+        ref={glowRef}
+        className="pointer-events-none absolute inset-4 rounded-full blur-3xl will-change-transform"
         style={{
           background:
-            "radial-gradient(circle at 50% 48%, rgba(197, 164, 109, 0.22), rgba(37, 68, 120, 0.14) 55%, transparent 78%)",
+            "radial-gradient(circle at 52% 46%, rgba(197, 164, 109, 0.28), rgba(45, 78, 134, 0.16) 52%, transparent 76%)",
         }}
       />
 
       {/* Architectural columns backdrop */}
-      <div className="pointer-events-none absolute inset-x-6 bottom-6 top-8 flex items-end justify-between opacity-25">
+      <div className="pointer-events-none absolute inset-x-6 bottom-6 top-8 flex items-end justify-between opacity-20">
         {[0, 1, 2, 3].map((col) => (
           <div
             key={col}
@@ -54,149 +140,94 @@ export function Legal3DHeroScene() {
         ))}
       </div>
 
-      {/* Subtle geometric 24-ray halo ring (pure architectural geometry, not an official emblem) */}
+      {/* Subtle geometric 24-ray halo ring behind statue */}
       <svg
+        ref={haloRef}
         viewBox="0 0 240 240"
         aria-hidden="true"
-        className="animate-spin-subtle pointer-events-none absolute size-[310px] text-[#C5A46D]/20 sm:size-[360px]"
+        className="pointer-events-none absolute size-[310px] text-[#C5A46D]/22 will-change-transform sm:size-[390px]"
       >
-        <circle
-          cx="120"
-          cy="120"
-          r="110"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1"
-          strokeDasharray="4 6"
-        />
-        <circle cx="120" cy="120" r="88" fill="none" stroke="currentColor" strokeWidth="0.8" />
-        {Array.from({ length: 24 }).map((_, i) => {
-          const angle = (i * 15 * Math.PI) / 180;
-          const x1 = 120 + Math.cos(angle) * 88;
-          const y1 = 120 + Math.sin(angle) * 88;
-          const x2 = 120 + Math.cos(angle) * 104;
-          const y2 = 120 + Math.sin(angle) * 104;
-          return (
-            <line key={i} x1={x1} y1={y1} x2={x2} y2={y2} stroke="currentColor" strokeWidth="0.9" />
-          );
-        })}
+        <g className="animate-spin-subtle origin-center" style={{ transformOrigin: "120px 120px" }}>
+          <circle
+            cx="120"
+            cy="120"
+            r="110"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1"
+            strokeDasharray="4 6"
+          />
+          <circle cx="120" cy="120" r="88" fill="none" stroke="currentColor" strokeWidth="0.8" />
+          {Array.from({ length: 24 }).map((_, i) => {
+            const angle = (i * 15 * Math.PI) / 180;
+            const x1 = 120 + Math.cos(angle) * 88;
+            const y1 = 120 + Math.sin(angle) * 88;
+            const x2 = 120 + Math.cos(angle) * 104;
+            const y2 = 120 + Math.sin(angle) * 104;
+            return (
+              <line
+                key={i}
+                x1={x1}
+                y1={y1}
+                x2={x2}
+                y2={y2}
+                stroke="currentColor"
+                strokeWidth="0.9"
+              />
+            );
+          })}
+        </g>
       </svg>
 
-      {/* Main 3D Interactive Stage */}
+      {/* Main Cursor-Responsive Lady Justice Statue Stage */}
       <div
-        className="relative h-[320px] w-[300px] transition-transform duration-300 ease-out sm:h-[360px] sm:w-[360px]"
+        ref={statueStageRef}
+        className="relative flex h-[380px] w-full max-w-[360px] items-end justify-center will-change-transform sm:h-[450px] sm:max-w-[400px] lg:h-[495px] lg:max-w-[430px]"
         style={{
           transformStyle: "preserve-3d",
-          transform: `rotateX(${tilt.x}deg) rotateY(${tilt.y}deg)`,
+          transformOrigin: "center 55%",
+          transform: "translate3d(0px, 0px, 0px) rotateX(0deg) rotateY(0deg) scale(1)",
         }}
       >
-        {/* Base Pedestal Shadow */}
+        {/* Grounded pedestal shadow + subtle antique gold rim */}
         <div
-          className="absolute bottom-2 left-1/2 h-10 w-64 -translate-x-1/2 rounded-full bg-black/55 blur-xl"
-          style={{ transform: "translateZ(-40px) rotateX(75deg)" }}
+          className="pointer-events-none absolute bottom-1 left-1/2 h-8 w-52 -translate-x-1/2 rounded-full blur-xl"
+          style={{
+            background:
+              "radial-gradient(ellipse at center, rgba(197, 164, 109, 0.34), rgba(0, 0, 0, 0.65) 60%, transparent 100%)",
+          }}
+        />
+        <div
+          className="pointer-events-none absolute bottom-2 left-1/2 h-[2px] w-44 -translate-x-1/2 rounded-full opacity-65"
+          style={{
+            background:
+              "linear-gradient(90deg, transparent, rgba(197, 164, 109, 0.78), transparent)",
+          }}
         />
 
-        {/* Layer 1: Bottom Statutory Tome (Central Acts & SC Archive) */}
-        <div
-          className="absolute bottom-9 left-1/2 w-[252px] -translate-x-1/2 rounded-lg border border-[#C5A46D]/35 bg-gradient-to-br from-[#182742] to-[#0D1627] p-3.5 shadow-2xl sm:w-[276px]"
-          style={{
-            transform: "translateZ(10px) rotateX(10deg)",
-            boxShadow: "0 16px 0 #09101D, 0 24px 40px rgba(0,0,0,0.65)",
-          }}
-        >
-          <div className="flex items-center justify-between border-b border-[#C5A46D]/25 pb-2">
-            <span className="font-mono text-[10px] tracking-[0.18em] text-[#C5A46D] uppercase">
-              28 Central Acts · Case Law
-            </span>
-            <span className="h-1.5 w-8 rounded-full bg-[#C5A46D]/50" />
+        {!imgError ? (
+          <img
+            src="/lady-justice.webp"
+            alt="Statue of Lady Justice holding balanced scales and the Constitution of India"
+            draggable={false}
+            decoding="async"
+            loading="eager"
+            onError={() => setImgError(true)}
+            className="pointer-events-none relative z-10 h-full w-auto max-w-full object-contain object-bottom"
+            style={{
+              filter:
+                "drop-shadow(0 26px 38px rgba(3, 7, 18, 0.78)) drop-shadow(0 0 28px rgba(197, 164, 109, 0.16)) contrast(1.04) brightness(0.99)",
+              WebkitMaskImage:
+                "linear-gradient(to bottom, #000 0%, #000 94%, transparent 100%)",
+              maskImage: "linear-gradient(to bottom, #000 0%, #000 94%, transparent 100%)",
+            }}
+          />
+        ) : (
+          <div className="relative z-10 flex h-64 w-56 flex-col items-center justify-center rounded-2xl border border-[#C5A46D]/35 bg-[#111C2E]/80 p-6 text-center text-[#A9B8C9]">
+            <p className="font-serif text-base font-semibold text-[#F5F2EB]">LexAI</p>
+            <p className="mt-1 text-xs">Lady Justice visual unavailable</p>
           </div>
-          <div className="mt-2.5 flex items-center justify-between text-[11px] text-[#A9B8C9]">
-            <span>Contract · NI · Arbitration · DPDP</span>
-            <BookOpen className="size-3.5 text-[#C5A46D]" />
-          </div>
-        </div>
-
-        {/* Layer 2: Middle Criminal Code Trio (BNS · BNSS · BSA 2023) */}
-        <div
-          className="absolute bottom-[106px] left-1/2 w-[238px] -translate-x-1/2 rounded-lg border border-[#C5A46D]/45 bg-gradient-to-br from-[#1C2D4D] to-[#111C2E] p-3.5 shadow-2xl sm:w-[260px]"
-          style={{
-            transform: "translateZ(34px) rotateX(6deg)",
-            boxShadow: "0 12px 0 #0B1322, 0 22px 35px rgba(0,0,0,0.55)",
-          }}
-        >
-          <div className="flex items-center justify-between">
-            <span className="font-serif text-xs font-semibold tracking-wide text-[#F5F2EB]">
-              BNS · BNSS · BSA, 2023
-            </span>
-            <span className="rounded bg-[#C5A46D]/20 px-1.5 py-0.5 font-mono text-[10px] text-[#E4C892]">
-              IPC Crosswalk
-            </span>
-          </div>
-          <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-[#0B1220]">
-            <div className="h-full w-4/5 rounded-full bg-gradient-to-r from-[#C5A46D] to-[#E6CA95]" />
-          </div>
-        </div>
-
-        {/* Layer 3: Upright Constitutional Codex Hero Volume */}
-        <div
-          className="absolute left-1/2 top-7 w-[224px] -translate-x-1/2 rounded-xl border border-[#C5A46D]/65 bg-gradient-to-b from-[#162540] via-[#111C2E] to-[#0A111F] p-5 shadow-2xl sm:w-[244px]"
-          style={{
-            transform: "translateZ(62px)",
-            boxShadow: "inset 5px 0 0 rgba(197, 164, 109, 0.55), 0 26px 50px rgba(4, 8, 18, 0.72)",
-          }}
-        >
-          <div className="flex items-center justify-between">
-            <div className="flex size-8 items-center justify-center rounded-lg border border-[#C5A46D]/40 bg-[#C5A46D]/15 text-[#E4C892]">
-              <Scale className="size-4" />
-            </div>
-            <span className="font-mono text-[10px] tracking-widest text-[#C5A46D] uppercase">
-              Part III · Art. 14–32
-            </span>
-          </div>
-          <div className="mt-4">
-            <p className="font-mono text-[10px] tracking-[0.2em] text-[#A9B8C9] uppercase">
-              LexAI Statutory Core
-            </p>
-            <h3 className="mt-1 font-serif text-lg font-semibold leading-snug text-[#F5F2EB]">
-              Constitution of India
-            </h3>
-            <p className="mt-1.5 text-xs leading-relaxed text-[#A9B8C9]">
-              Verified statutory passages linked directly to every answer.
-            </p>
-          </div>
-          <div className="mt-4 flex items-center gap-1.5 border-t border-[#C5A46D]/20 pt-3 text-[11px] font-medium text-[#E4C892]">
-            <ShieldCheck className="size-3.5" />
-            <span>Exact Section Lookup</span>
-          </div>
-        </div>
-
-        {/* Floating Satellite Card A (Top-Right): Citation Grounded */}
-        <div
-          className="animate-float-slow absolute -right-2 top-3 hidden w-44 rounded-lg border border-[#C5A46D]/40 bg-[#F7F5F0]/95 p-2.5 text-[#172238] shadow-xl backdrop-blur sm:block"
-          style={{ transform: "translateZ(92px)" }}
-        >
-          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#111C2E]">
-            <CheckCircle2 className="size-3.5 text-emerald-700" />
-            <span>BNS Section 103 [1]</span>
-          </div>
-          <p className="mt-1 text-[10px] leading-snug text-[#51607A]">
-            Inline clickable statutory citation verified in corpus
-          </p>
-        </div>
-
-        {/* Floating Satellite Card B (Bottom-Left): Multilingual Intelligence */}
-        <div
-          className="animate-float-delayed absolute -left-3 bottom-20 hidden w-44 rounded-lg border border-[#C5A46D]/35 bg-[#111C2E]/95 p-2.5 text-[#F5F2EB] shadow-xl backdrop-blur sm:block"
-          style={{ transform: "translateZ(88px)" }}
-        >
-          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#E4C892]">
-            <Languages className="size-3.5" />
-            <span>English · हिन्दी · తెలుగు</span>
-          </div>
-          <p className="mt-1 text-[10px] leading-snug text-[#A9B8C9]">
-            Multilingual Indian script search &amp; 12-language answers
-          </p>
-        </div>
+        )}
       </div>
     </div>
   );

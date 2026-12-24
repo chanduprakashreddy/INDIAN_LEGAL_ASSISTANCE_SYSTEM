@@ -749,10 +749,22 @@ function ChatPage() {
           </ScrollArea>
         </aside>
 
-        {/* Main Chat Chamber */}
-        <section className="flex min-h-0 flex-1 flex-col bg-background">
+        {/* Main Chat Chamber with Supreme Court of India Backdrop */}
+        <section className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
+          {/* Supreme Court of India background photograph */}
+          <div className="pointer-events-none absolute inset-0 z-0 overflow-hidden" aria-hidden="true">
+            <img
+              src="/supreme-court-bg.webp"
+              alt=""
+              decoding="async"
+              loading="eager"
+              className="h-full w-full object-cover object-center opacity-55 brightness-[1.01] contrast-[1.02] saturate-[0.88] dark:opacity-45 dark:brightness-[0.72] dark:contrast-[1.08] dark:saturate-[0.8]"
+            />
+            <div className="chat-sc-overlay absolute inset-0" />
+          </div>
+
           {/* Chat Header */}
-          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-card/60 px-4 py-3 backdrop-blur-sm sm:px-6">
+          <div className="relative z-10 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/80 bg-card/72 px-4 py-3 backdrop-blur-md sm:px-6">
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <h1 className="truncate font-serif text-lg font-semibold text-foreground">
@@ -793,10 +805,10 @@ function ChatPage() {
           </div>
 
           {/* Dedicated Scrollable Message Area */}
-          <ScrollArea ref={scrollAreaRef} className="paper flex-1 min-h-0">
+          <ScrollArea ref={scrollAreaRef} className="relative z-10 flex-1 min-h-0">
             <div className="mx-auto max-w-4xl space-y-6 px-4 py-6 sm:px-6">
               {turns.length === 0 && !threadQuery.isLoading && (
-                <div className="mx-auto max-w-2xl rounded-2xl border border-border bg-card/95 p-6 shadow-sm sm:p-8">
+                <div className="mx-auto max-w-2xl rounded-2xl border border-border/80 bg-card/78 p-6 shadow-lg backdrop-blur-md dark:border-brass/20 dark:bg-[#111C2E]/74 sm:p-8">
                   <div className="flex flex-col items-center text-center">
                     <LexAiCrest className="size-12 rounded-xl" />
                     <h2 className="mt-4 font-serif text-2xl font-semibold text-foreground">
@@ -847,7 +859,7 @@ function ChatPage() {
                           setDraft(item.prompt);
                           composerRef.current?.focus();
                         }}
-                        className="group rounded-xl border border-border/90 bg-background/70 p-3.5 text-left transition-all hover:-translate-y-0.5 hover:border-brass/60 hover:bg-accent/50"
+                        className="group rounded-xl border border-border/80 bg-background/68 p-3.5 text-left backdrop-blur-sm transition-all hover:-translate-y-0.5 hover:border-brass/60 hover:bg-accent/65 dark:bg-[#0B1220]/58"
                       >
                         <span className="font-mono text-[10px] font-medium uppercase tracking-wider text-brass-foreground dark:text-brass">
                           {item.tag}
@@ -893,7 +905,7 @@ function ChatPage() {
                         <MarkdownText content={turn.content} className="text-primary-foreground" />
                       </div>
                     ) : (
-                      <div className="w-full max-w-[48rem] overflow-hidden rounded-2xl rounded-tl-sm border border-border/90 bg-card shadow-xs">
+                      <div className="w-full max-w-[48rem] overflow-hidden rounded-2xl rounded-tl-sm border border-border/80 bg-card/84 shadow-md backdrop-blur-md dark:border-brass/20 dark:bg-[#111C2E]/82">
                         {/* Assistant Chamber Header */}
                         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-muted/40 px-4 py-2.5">
                           <div className="flex items-center gap-2">
@@ -1077,7 +1089,7 @@ function ChatPage() {
 
           {/* Pending Attachments Tray */}
           {pendingFiles.length > 0 && (
-            <div className="shrink-0 border-t border-border bg-muted/40 px-4 py-2 sm:px-6">
+            <div className="relative z-10 shrink-0 border-t border-border/80 bg-card/74 px-4 py-2 backdrop-blur-md sm:px-6">
               <div className="mx-auto flex max-w-4xl flex-wrap gap-2">
                 {pendingFiles.map((pf, index) => (
                   <div
@@ -1111,9 +1123,9 @@ function ChatPage() {
           )}
 
           {/* Fixed Bottom Composer */}
-          <div className="shrink-0 border-t border-border bg-background/95 px-4 py-3 backdrop-blur-sm sm:px-6">
+          <div className="relative z-10 shrink-0 border-t border-border/80 bg-background/72 px-4 py-3 backdrop-blur-md dark:bg-[#0B1220]/70 sm:px-6">
             <div className="mx-auto max-w-4xl">
-              <div className="flex items-end gap-2 rounded-2xl border border-border bg-card p-2 shadow-sm transition-all focus-within:border-brass focus-within:ring-2 focus-within:ring-brass/25">
+              <div className="flex items-end gap-2 rounded-2xl border border-border/90 bg-card/86 p-2 shadow-md backdrop-blur-md transition-all focus-within:border-brass focus-within:ring-2 focus-within:ring-brass/25 dark:border-brass/25 dark:bg-[#111C2E]/82">
                 <input
                   ref={fileInputRef}
                   type="file"
