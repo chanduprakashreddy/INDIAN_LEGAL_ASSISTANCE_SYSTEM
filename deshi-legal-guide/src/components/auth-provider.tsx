@@ -35,29 +35,43 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const savedDemo =
       typeof window !== "undefined" && window.localStorage.getItem(DEMO_STORAGE_KEY) === "1";
 
-    void supabase.auth.getSession().then(({ data }) => {
-      if (!active) return;
-      setSession(data.session ?? null);
-      if (!data.session && savedDemo) {
-        setIsDemo(true);
-      }
-      setLoading(false);
-    });
+    let unsubscribe: (() => void) | undefined;
+    try {
+      void supabase.auth
+        .getSession()
+        .then(({ data }) => {
+          if (!active) return;
+          setSession(data.session ?? null);
+          if (!data.session && savedDemo) {
+            setIsDemo(true);
+          }
+          setLoading(false);
+        })
+        .catch(() => {
+          if (!active) return;
+          if (savedDemo) setIsDemo(true);
+          setLoading(false);
+        });
 
-    const { data: sub } = supabase.auth.onAuthStateChange((_event, nextSession) => {
-      setSession(nextSession ?? null);
-      if (nextSession) {
-        setIsDemo(false);
-        if (typeof window !== "undefined") window.localStorage.removeItem(DEMO_STORAGE_KEY);
-      }
+      const { data: sub } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+        setSession(nextSession ?? null);
+        if (nextSession) {
+          setIsDemo(false);
+          if (typeof window !== "undefined") window.localStorage.removeItem(DEMO_STORAGE_KEY);
+        }
+        setLoading(false);
+        void queryClient.invalidateQueries({ queryKey: ["threads"] });
+        void queryClient.invalidateQueries({ queryKey: ["matters"] });
+      });
+      unsubscribe = () => sub.subscription.unsubscribe();
+    } catch {
+      if (savedDemo) setIsDemo(true);
       setLoading(false);
-      void queryClient.invalidateQueries({ queryKey: ["threads"] });
-      void queryClient.invalidateQueries({ queryKey: ["matters"] });
-    });
+    }
 
     return () => {
       active = false;
-      sub.subscription.unsubscribe();
+      unsubscribe?.();
     };
   }, [queryClient]);
 
