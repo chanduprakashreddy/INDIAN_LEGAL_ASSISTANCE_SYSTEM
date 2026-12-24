@@ -7,9 +7,14 @@ effective-date/transitional awareness, source authority ranking, and evidence-ba
 from __future__ import annotations
 
 from collections import OrderedDict
+import gzip
+import json
 import os
 import pickle
 import re
+import shutil
+import sqlite3
+import threading
 import time
 from pathlib import Path
 from typing import Optional
@@ -77,27 +82,174 @@ _bm25_indexes: dict[str, dict] = {}
 _rag_v2_bm25: dict[str, dict] = {}
 _rag_v2_exact: dict[str, dict] = {}
 _rag_v2_loaded: bool = False
+_fts_db_path: Optional[Path] = None
+_fts_loaded: bool = False
+_fts_collections: list[str] = []
+_fts_local = threading.local()
 
 _EMBED_CACHE: OrderedDict[str, list[float]] = OrderedDict()
 _RETRIEVAL_CACHE: OrderedDict[str, RetrievalResult] = OrderedDict()
 _ik_blocked_until: float = 0.0
 
 
+def _use_low_memory_mode() -> bool:
+    flag = (os.getenv("LEXAI_LOW_MEMORY") or "").strip().lower()
+    if flag in ("1", "true", "yes", "on"):
+        return True
+    if flag in ("0", "false", "no", "off"):
+        return False
+    return False
+
+
+def _ensure_fts_db() -> Optional[Path]:
+    db_path = RAG_V2_PATH / "rag_fts.db"
+    gz_path = RAG_V2_PATH / "rag_fts.db.gz"
+    if db_path.exists():
+        return db_path
+    if gz_path.exists():
+        tmp_path = db_path.with_suffix(".db.tmp")
+        try:
+            print(f"[retrieval] Decompressing {gz_path.name} -> {db_path.name}...")
+            with gzip.open(gz_path, "rb") as fi, open(tmp_path, "wb") as fo:
+                shutil.copyfileobj(fi, fo)
+            tmp_path.replace(db_path)
+            return db_path
+        except Exception as e:
+            print(f"[retrieval] Failed to decompress FTS5 DB: {e}")
+            if tmp_path.exists():
+                tmp_path.unlink(missing_ok=True)
+    return None
+
+
+def _get_fts_conn() -> sqlite3.Connection:
+    conn = getattr(_fts_local, "conn", None)
+    if conn is None:
+        if _fts_db_path is None:
+            raise RuntimeError("FTS5 DB not initialized")
+        conn = sqlite3.connect(f"file:{_fts_db_path.as_posix()}?mode=ro", uri=True, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA mmap_size=0;")
+        conn.execute("PRAGMA cache_size=-4000;")
+        _fts_local.conn = conn
+    return conn
+
+
+def _load_fts5() -> bool:
+    global _fts_db_path, _fts_loaded, _fts_collections
+    if _fts_loaded:
+        return True
+    db_path = _ensure_fts_db()
+    if db_path is None:
+        return False
+    try:
+        _fts_db_path = db_path
+        conn = _get_fts_conn()
+        rows = conn.execute("SELECT DISTINCT collection FROM docs ORDER BY collection").fetchall()
+        _fts_collections = [r[0] for r in rows if r[0]]
+        exact_cnt = conn.execute("SELECT COUNT(*) FROM exact_refs").fetchone()[0]
+        doc_cnt = conn.execute("SELECT COUNT(*) FROM docs").fetchone()[0]
+        _fts_loaded = True
+        print(f"[retrieval] Loaded low-RAM SQLite FTS5 index ({len(_fts_collections)} collections, {doc_cnt} docs, {exact_cnt} exact refs)")
+        return True
+    except Exception as e:
+        print(f"[retrieval] Failed to load FTS5 index: {e}")
+        _fts_db_path = None
+        return False
+
+
+def _row_to_doc(row: sqlite3.Row) -> dict:
+    try:
+        sec_nums = json.loads(row["section_numbers_json"] or "[]")
+    except Exception:
+        sec_nums = []
+    try:
+        art_nums = json.loads(row["article_numbers_json"] or "[]")
+    except Exception:
+        art_nums = []
+    return {
+        "chunk_id": row["chunk_id"],
+        "collection": row["collection"],
+        "canonical_act": row["canonical_act"],
+        "act_name": row["act_name"],
+        "source_title": row["source_title"],
+        "act_year": row["act_year"],
+        "source_url": row["source_url"],
+        "section_numbers": sec_nums,
+        "article_numbers": art_nums,
+        "authority_rank": row["authority_rank"] or 3,
+        "court": row["court"],
+        "judgment_date": row["judgment_date"],
+        "document_version": row["document_version"],
+        "content": row["content"],
+    }
+
+
+def _fts_exact_lookup(kind: str, key1: str, key2: str) -> list[dict]:
+    conn = _get_fts_conn()
+    rows = conn.execute(
+        """
+        SELECT d.* FROM exact_refs e
+        JOIN docs d ON d.id = e.doc_id
+        WHERE e.kind = ? AND e.key1 = ? AND e.key2 = ?
+        """,
+        (kind, str(key1), str(key2)),
+    ).fetchall()
+    return [_row_to_doc(r) for r in rows]
+
+
+def _fts_bm25_query(tokens: list[str], collections: list[str], limit: int) -> list[tuple[dict, float]]:
+    safe_terms = []
+    seen = set()
+    for t in tokens[:24]:
+        clean = t.replace('"', "").strip()
+        if not clean or clean in seen:
+            continue
+        if len(clean) < 2 and not clean.isdigit():
+            continue
+        seen.add(clean)
+        safe_terms.append(f'"{clean}"')
+    if not safe_terms or not collections:
+        return []
+    match_expr = " OR ".join(safe_terms)
+    placeholders = ",".join("?" for _ in collections)
+    conn = _get_fts_conn()
+    rows = conn.execute(
+        f"""
+        SELECT d.*, -bm25(docs_fts) AS fts_score
+        FROM docs_fts
+        JOIN docs d ON d.id = docs_fts.rowid
+        WHERE docs_fts MATCH ? AND docs_fts.collection IN ({placeholders})
+        ORDER BY bm25(docs_fts) ASC
+        LIMIT ?
+        """,
+        [match_expr, *collections, int(limit)],
+    ).fetchall()
+    return [(_row_to_doc(r), float(r["fts_score"])) for r in rows]
+
+
 def preload_indexes() -> dict[str, float]:
     """Load precomputed RAG-v2 indexes once at startup to eliminate cold query stalls."""
     t0 = time.perf_counter()
+    if _use_low_memory_mode() and _load_fts5():
+        t_v2 = round((time.perf_counter() - t0) * 1000, 1)
+        return {"fts5_ms": t_v2, "total_ms": t_v2}
     _load_rag_v2()
     t_v2 = round((time.perf_counter() - t0) * 1000, 1)
-    if not _rag_v2_loaded:
-        _load_bm25_indexes()
-        _get_chroma()
-    elif (CHROMA_V2_PATH / "chroma.sqlite3").exists():
+    if not _rag_v2_loaded and not _fts_loaded:
+        if not _load_fts5():
+            _load_bm25_indexes()
+            _get_chroma()
+    elif _rag_v2_loaded and (CHROMA_V2_PATH / "chroma.sqlite3").exists():
         _get_chroma_v2()
     return {"rag_v2_ms": t_v2, "total_ms": round((time.perf_counter() - t0) * 1000, 1)}
 
 
 def _load_rag_v2() -> bool:
     global _rag_v2_bm25, _rag_v2_exact, _rag_v2_loaded
+    if _fts_loaded:
+        return False
+    if _use_low_memory_mode() and _load_fts5():
+        return False
     if _rag_v2_loaded:
         return True
     bm_file = RAG_V2_PATH / "bm25_precomputed.pkl"
@@ -113,7 +265,7 @@ def _load_rag_v2() -> bool:
             return True
         except Exception as e:
             print(f"[retrieval] Failed to load RAG-v2 cache, falling back: {e}")
-    return False
+    return _load_fts5() and False
 
 
 def _get_chroma() -> chromadb.ClientAPI:
@@ -335,11 +487,21 @@ def _search_exact_reference(question: str, collections: list | None = None, rout
     ml = prepare_multilingual_query(question)
     rt = routing or resolve_query_routing(ml["original_query"], ml["english_expansions"])
 
-    if _rag_v2_loaded:
-        by_act = _rag_v2_exact.get("by_act", {})
-        by_col = _rag_v2_exact.get("by_col", {})
+    if _rag_v2_loaded or _fts_loaded:
+        by_act = _rag_v2_exact.get("by_act", {}) if _rag_v2_loaded else None
+        by_col = _rag_v2_exact.get("by_col", {}) if _rag_v2_loaded else None
         candidates: list[dict] = []
         seen_ids: set[str] = set()
+
+        def _get_by_act(canon: str, num: str) -> list[dict]:
+            if _rag_v2_loaded and by_act is not None:
+                return by_act.get((canon, num), [])
+            return _fts_exact_lookup("by_act", canon, num)
+
+        def _get_by_col(col_name: str, sec: str) -> list[dict]:
+            if _rag_v2_loaded and by_col is not None:
+                return by_col.get((col_name, sec), [])
+            return _fts_exact_lookup("by_col", col_name, sec)
 
         def _push(rec: dict, matched_ref: str, score_boost: float = 1.0):
             cid = rec["chunk_id"]
@@ -385,7 +547,7 @@ def _search_exact_reference(question: str, collections: list | None = None, rout
             for canon in rt["canonical_acts"]:
                 nums = rt["articles"] if canon == "constitution_of_india" else rt["sections"]
                 for num in nums:
-                    for rec in by_act.get((canon, num), []):
+                    for rec in _get_by_act(canon, num):
                         _push(rec, num, 1.0)
         # 2. Transitional repealed Act sections -> lookup mapped BNS/BNSS/BSA counterpart ONLY when not SC case query
         if rt["mapped_transitional_sections"] and not rt["is_case_query"]:
@@ -393,18 +555,18 @@ def _search_exact_reference(question: str, collections: list | None = None, rout
                 if code_col in ("bns", "bnss", "bsa"):
                     for sec in rt["mapped_transitional_sections"]:
                         base_sec = sec.split("(")[0]
-                        for rec in by_col.get((code_col, base_sec), []):
+                        for rec in _get_by_col(code_col, base_sec):
                             _push(rec, base_sec, 0.92)
         # 3. Articles without explicit "constitution" keyword -> safe lookup in constitution_of_india
         if rt["articles"] and "constitution_of_india" not in rt["canonical_acts"]:
             for art in rt["articles"]:
-                for rec in by_act.get(("constitution_of_india", art), []):
+                for rec in _get_by_act("constitution_of_india", art):
                     _push(rec, art, 0.98)
         # 4. Bare sections without explicit Act name (NEVER touch constitution!)
         if rt["sections"] and not rt["canonical_acts"] and not rt["is_case_query"]:
             for col_name in ("bns", "bnss", "bsa", "central_acts"):
                 for sec in rt["sections"]:
-                    for rec in by_col.get((col_name, sec), []):
+                    for rec in _get_by_col(col_name, sec):
                         # Verify at least one rare content keyword matches when Act was unstated
                         if _query_coverage(ml["search_query"], rec) > 0:
                             _push(rec, sec, 0.85)
@@ -458,7 +620,7 @@ def _search_chroma(question: str, n_results: int = 8, target_collections: list[s
     ml = prepare_multilingual_query(question)
     rt = routing or resolve_query_routing(ml["original_query"], ml["english_expansions"])
 
-    exact_results = _search_exact_reference(question, collections=None if _rag_v2_loaded else _chroma_collections, routing=rt)
+    exact_results = _search_exact_reference(question, collections=None if (_rag_v2_loaded or _fts_loaded) else _chroma_collections, routing=rt)
 
     # Try Chroma-v2 compatible embeddings first if present
     v2_coll = _get_chroma_v2()
@@ -510,6 +672,57 @@ def _search_bm25(question: str, n_results: int = 8, target_collections: list[str
     tokenized_query = ml["tokens"]
     if not tokenized_query:
         return []
+
+    if _fts_loaded and not _rag_v2_loaded:
+        targeted, other = [], []
+        cols = target_collections if target_collections is not None else rt["target_collections"]
+        for name in _fts_collections:
+            if name == "constitution" and not rt["allow_constitution"] and not cols:
+                continue
+            (targeted if cols and name in cols else other).append(name)
+
+        def _score_fts(col_list: list[str], max_r: int) -> list[dict]:
+            if not col_list:
+                return []
+            out = []
+            for doc_meta, sc in _fts_bm25_query(tokenized_query, col_list, max_r):
+                if sc <= 0.15:
+                    continue
+                cname = doc_meta["collection"]
+                if rt["canonical_acts"] and cname == "central_acts":
+                    if doc_meta["canonical_act"] not in rt["canonical_acts"]:
+                        sc *= 0.35
+                sec = (doc_meta.get("section_numbers") or doc_meta.get("article_numbers") or [None])[0] or _extract_section_from_text(doc_meta["content"])
+                out.append({
+                    "content": doc_meta["content"],
+                    "act_name": doc_meta["act_name"],
+                    "canonical_act": doc_meta["canonical_act"],
+                    "source_title": doc_meta["source_title"],
+                    "section": sec,
+                    "act_year": doc_meta.get("act_year"),
+                    "source_url": doc_meta.get("source_url"),
+                    "score": sc,
+                    "collection": cname,
+                    "authority_rank": doc_meta.get("authority_rank", 3),
+                    "court": doc_meta.get("court"),
+                    "judgment_date": doc_meta.get("judgment_date"),
+                    "document_version": doc_meta.get("document_version"),
+                })
+            return out
+
+        all_res_fts: list[dict] = []
+        if targeted:
+            all_res_fts.extend(_score_fts(targeted, n_results))
+            all_res_fts.extend(_score_fts(other, max(2, n_results // 4)))
+        else:
+            all_res_fts.extend(_score_fts(other, n_results))
+        all_res_fts.sort(key=lambda r: r["score"], reverse=True)
+        if targeted:
+            t_res = [r for r in all_res_fts if r["collection"] in targeted]
+            o_res = [r for r in all_res_fts if r["collection"] not in targeted]
+            if t_res:
+                return (t_res + o_res[:max(2, n_results // 4)])[:n_results]
+        return all_res_fts[:n_results]
 
     if _rag_v2_loaded:
         targeted, other = [], []

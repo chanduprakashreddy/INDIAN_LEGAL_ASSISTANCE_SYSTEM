@@ -4,6 +4,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     STORAGE_PATH=/app/storage \
+    LEXAI_LOW_MEMORY=1 \
     PORT=8000
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -25,6 +26,11 @@ COPY backend/requirements.txt /app/backend/requirements.txt
 RUN pip install --upgrade pip && pip install -r /app/backend/requirements.txt
 
 COPY backend /app/backend
+
+# Copy and decompress compact SQLite FTS5 RAG index (60 MB gz -> 180 MB on disk, ~142 MB RAM)
+RUN mkdir -p /app/storage/derived/rag_v2 /app/storage/uploads /app/storage/enhanced /app/storage/generated /app/storage/logs
+COPY storage/derived/rag_v2/rag_fts.db.gz /app/storage/derived/rag_v2/rag_fts.db.gz
+RUN gunzip -f /app/storage/derived/rag_v2/rag_fts.db.gz
 
 WORKDIR /app/backend
 

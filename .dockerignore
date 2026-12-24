@@ -9,7 +9,12 @@ backend/test_*.py
 backend/debug_*.py
 backend/diagnostic_output.txt
 deshi-legal-guide
-storage
+storage/*
+!storage/derived
+storage/derived/*
+!storage/derived/rag_v2
+storage/derived/rag_v2/*
+!storage/derived/rag_v2/rag_fts.db.gz
 .pytest_cache
 __pycache__
 *.pyc

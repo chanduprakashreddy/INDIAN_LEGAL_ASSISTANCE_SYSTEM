@@ -8,6 +8,10 @@ dist
 build
 .next
 .supabase
+.vercel
+.wrangler
+.output
+.pytest_cache
 venv
 .venv
 storage/logs/*.log
